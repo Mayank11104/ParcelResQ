@@ -1,0 +1,24 @@
+# Backend framework
+fastapi
+uvicorn[standard]
+
+# Data validation and settings
+pydantic
+pydantic-settings
+python-dotenv
+
+# HTTP client
+httpx
+
+# Database
+sqlalchemy[asyncio]
+asyncpg
+alembic
+
+# Utilities
+python-multipart
+
+# Testing
+pytest
+pytest-asyncio
+respx
