@@ -1,18 +1,104 @@
 """Credential redaction, PII masking, and key-fingerprinting helpers."""
 
 import hashlib
+import hmac
 import re
 from collections.abc import Mapping
+from urllib.parse import urlsplit
+
+MAX_PAYMENT_LINK_LENGTH = 255
+
+
+class InvalidPaymentLinkError(ValueError):
+    """Raised when an external payment link fails strict HTTPS security validation."""
+
 
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+_HEADER_SECRET_PATTERN = re.compile(
+    r"((?:x-ops-api-key|x-webhook-token|x-tms-api-key)\s*[:=]\s*)([^\s,;]+)",
+    re.IGNORECASE,
+)
+_URL_QUERY_PATTERN = re.compile(
+    r"(https?://[^\s?#\"'<>]+)\?[^\s#\"'<>]*",
+    re.IGNORECASE,
+)
 _TMS_KEY_PATTERN = re.compile(r"\btms_[A-Za-z0-9_\-]{6,}\b")
-_SENSITIVE_HEADER_KEYS = frozenset({"authorization", "x-api-key", "api-key"})
+_SENSITIVE_HEADER_KEYS = frozenset(
+    {
+        "authorization",
+        "x-api-key",
+        "api-key",
+        "x-ops-api-key",
+        "x-tms-api-key",
+        "x-webhook-token",
+    }
+)
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact Bearer tokens and Dellivery TMS API keys from log strings."""
-    masked = _BEARER_PATTERN.sub(r"\1[REDACTED]", text)
+    """Redact Bearer tokens, auth headers, URL query params, and TMS API keys from logs."""
+    masked = _URL_QUERY_PATTERN.sub(r"\1?[REDACTED_QUERY]", text)
+    masked = _BEARER_PATTERN.sub(r"\1[REDACTED]", masked)
+    masked = _HEADER_SECRET_PATTERN.sub(r"\1[REDACTED]", masked)
     return _TMS_KEY_PATTERN.sub("[REDACTED_TMS_KEY]", masked)
+
+
+def validate_payment_link(url: str | None) -> str | None:
+    """Validate that an external payment URL is an absolute HTTPS URL <= 255 chars.
+
+    Rejects non-HTTPS schemes (http, javascript, data, file, etc.), missing hosts,
+    credential-bearing URLs, control/whitespace chars, and oversized URLs.
+    Returns the original HTTPS URL unmodified when valid.
+    """
+    if url is None:
+        return None
+    if not isinstance(url, str):
+        raise InvalidPaymentLinkError("Payment link must be a string")
+    if not url or url != url.strip():
+        raise InvalidPaymentLinkError("Payment link cannot be blank or padded")
+    if len(url) > MAX_PAYMENT_LINK_LENGTH:
+        raise InvalidPaymentLinkError(
+            f"Payment link exceeds {MAX_PAYMENT_LINK_LENGTH} character limit"
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        raise InvalidPaymentLinkError("Payment link contains invalid whitespace or control characters")
+    if not url.lower().startswith("https://"):
+        raise InvalidPaymentLinkError("Payment link must use absolute https:// scheme")
+
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise InvalidPaymentLinkError("Malformed payment link URL") from exc
+    if parsed.scheme.lower() != "https" or not parsed.netloc or not parsed.hostname:
+        raise InvalidPaymentLinkError("Payment link must include a valid HTTPS host")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise InvalidPaymentLinkError("Credential-bearing payment links are forbidden")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise InvalidPaymentLinkError("Payment link has a malformed port") from exc
+
+    return url
+
+
+def sanitize_optional_payment_link(url: str | None) -> str | None:
+    """Return validated HTTPS payment link, or None if invalid (defense-in-depth)."""
+    if url is None:
+        return None
+    try:
+        return validate_payment_link(url)
+    except InvalidPaymentLinkError:
+        return None
+
+
+def constant_time_equals(provided: str | None, expected: str | None) -> bool:
+    """Compare two non-empty secret strings in constant time."""
+    if not provided or not expected:
+        return False
+    return hmac.compare_digest(
+        provided.encode("utf-8"),
+        expected.encode("utf-8"),
+    )
 
 
 def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
