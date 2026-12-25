@@ -25,6 +25,7 @@ from app.features.recovery.service import RecoveryService
 from app.features.recovery.state_machine import InvalidOperationTransitionError
 from app.integrations.dellivery_tms import DelliveryTMSError, DelliveryTMSClient
 from app.shared.dependencies import TenantContext, get_tenant_context, get_tms_client
+from app.shared.security import redact_sensitive_text
 
 router = APIRouter(prefix="/api/recovery", tags=["Recovery Management"])
 
@@ -60,9 +61,16 @@ def _raise_http_for_recovery_error(exc: Exception) -> None:
     if isinstance(exc, InvalidOperationTransitionError):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, DelliveryTMSError):
+        upstream_status = (
+            status.HTTP_502_BAD_GATEWAY
+            if exc.status_code is None
+            or exc.status_code in (401, 403)
+            or exc.status_code >= 500
+            else exc.status_code
+        )
         raise HTTPException(
-            status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
-            detail=exc.message,
+            status_code=upstream_status,
+            detail=redact_sensitive_text(exc.message),
         )
     raise exc
 
@@ -213,7 +221,6 @@ async def get_recovery_operation(
 async def reconcile_recovery_operation(
     operation_id: UUID,
     body: ReconcileOperationRequest | None = None,
-    force_stale_in_progress: bool = Query(default=False),
     tenant: TenantContext = Depends(get_tenant_context),
     tms_client: DelliveryTMSClient = Depends(get_tms_client),
     session: AsyncSession = Depends(get_db_session),
@@ -226,7 +233,6 @@ async def reconcile_recovery_operation(
             tms_client=tms_client,
             operation_id=operation_id,
             address_override=body,
-            force_stale_in_progress=force_stale_in_progress,
         )
     except Exception as exc:
         _raise_http_for_recovery_error(exc)

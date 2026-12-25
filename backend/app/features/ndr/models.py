@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import (
     Boolean,
     DateTime,
-    ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -25,6 +25,7 @@ class Shipment(Base):
 
     __tablename__ = "shipments"
     __table_args__ = (
+        UniqueConstraint("tms_key_hash", "id", name="uq_shipments_tenant_id"),
         UniqueConstraint("tms_key_hash", "awb", name="uq_shipments_tenant_awb"),
         Index("ix_shipments_tenant_status", "tms_key_hash", "delivery_status"),
     )
@@ -80,7 +81,14 @@ class NdrCase(Base):
 
     __tablename__ = "ndr_cases"
     __table_args__ = (
+        UniqueConstraint("tms_key_hash", "id", name="uq_ndr_cases_tenant_id"),
         UniqueConstraint("tms_key_hash", "ndr_id", name="uq_ndr_cases_tenant_ndr_id"),
+        ForeignKeyConstraint(
+            ["tms_key_hash", "shipment_id"],
+            ["shipments.tms_key_hash", "shipments.id"],
+            ondelete="CASCADE",
+            name="fk_ndr_cases_tenant_shipment",
+        ),
         Index(
             "ix_ndr_cases_tenant_filters",
             "tms_key_hash",
@@ -96,7 +104,6 @@ class NdrCase(Base):
     )
     shipment_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("shipments.id", ondelete="CASCADE"),
         nullable=False,
     )
     tms_key_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)

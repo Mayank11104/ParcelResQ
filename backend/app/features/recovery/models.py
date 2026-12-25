@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     DateTime,
-    ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -26,10 +26,23 @@ class TmsOperation(Base):
 
     __tablename__ = "tms_operations"
     __table_args__ = (
+        UniqueConstraint("tms_key_hash", "id", name="uq_tms_operations_tenant_id"),
         UniqueConstraint(
             "tms_key_hash",
             "idempotency_key",
             name="uq_tms_operations_tenant_idempotency",
+        ),
+        ForeignKeyConstraint(
+            ["tms_key_hash", "shipment_id"],
+            ["shipments.tms_key_hash", "shipments.id"],
+            ondelete="CASCADE",
+            name="fk_tms_operations_tenant_shipment",
+        ),
+        ForeignKeyConstraint(
+            ["tms_key_hash", "ndr_case_id"],
+            ["ndr_cases.tms_key_hash", "ndr_cases.id"],
+            ondelete="SET NULL (ndr_case_id)",
+            name="fk_tms_operations_tenant_ndr_case",
         ),
         Index("ix_tms_operations_tenant_awb", "tms_key_hash", "awb"),
         Index("ix_tms_operations_tenant_status", "tms_key_hash", "status"),
@@ -42,13 +55,11 @@ class TmsOperation(Base):
     tms_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     shipment_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("shipments.id", ondelete="CASCADE"),
         nullable=False,
     )
     awb: Mapped[str] = mapped_column(String(64), nullable=False)
     ndr_case_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("ndr_cases.id", ondelete="SET NULL"),
         nullable=True,
     )
     operation_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -104,6 +115,12 @@ class CustomerOptOut(Base):
             "customer_phone_hash",
             name="uq_opt_outs_tenant_phone",
         ),
+        ForeignKeyConstraint(
+            ["tms_key_hash", "tms_operation_id"],
+            ["tms_operations.tms_key_hash", "tms_operations.id"],
+            ondelete="RESTRICT",
+            name="fk_opt_outs_tenant_operation",
+        ),
         Index("ix_opt_outs_tenant_awb", "tms_key_hash", "awb"),
     )
 
@@ -115,7 +132,6 @@ class CustomerOptOut(Base):
     awb: Mapped[str] = mapped_column(String(64), nullable=False)
     tms_operation_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("tms_operations.id", ondelete="RESTRICT"),
         nullable=False,
     )
     opted_out_at: Mapped[datetime] = mapped_column(

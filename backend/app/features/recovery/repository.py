@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,9 @@ from app.features.recovery.state_machine import (
     assert_valid_transition,
 )
 from app.integrations.dellivery_tms.schemas import ShipmentMutationResponse
-from app.shared.security import redact_sensitive_text
+from app.shared.security import redact_sensitive_text, validate_payment_link
+
+MIN_STALE_IN_PROGRESS_SECONDS = 120
 
 
 class RecoveryResourceNotFoundError(Exception):
@@ -63,7 +65,7 @@ def sanitize_request_payload(
 def sanitize_response_payload(
     response: ShipmentMutationResponse | None,
 ) -> dict[str, Any] | None:
-    """Convert TMS mutation response to a PII-sanitized dictionary for persistence."""
+    """Convert TMS mutation response to a PII- and URL-sanitized dict for persistence."""
     if response is None:
         return None
     dumped = response.model_dump()
@@ -71,6 +73,8 @@ def sanitize_response_payload(
     if isinstance(addr, dict) and "line1" in addr:
         line1 = str(addr["line1"])
         addr["line1"] = f"[REDACTED_ADDRESS len={len(line1)}]"
+    if "payment_link" in dumped and dumped["payment_link"] is not None:
+        dumped["payment_link"] = validate_payment_link(dumped["payment_link"])
     return dumped
 
 
@@ -219,10 +223,14 @@ async def claim_for_reconciliation(
     *,
     tms_key_hash: str,
     operation_id: UUID,
-    stale_in_progress_seconds: int = 120,
-    allow_stale_in_progress: bool = True,
+    stale_in_progress_seconds: int = MIN_STALE_IN_PROGRESS_SECONDS,
 ) -> TmsOperation:
-    """Lock and transition an uncertain or crashed operation into RECONCILING."""
+    """Lock and transition an uncertain or stale-crashed operation into RECONCILING."""
+    if stale_in_progress_seconds < MIN_STALE_IN_PROGRESS_SECONDS:
+        raise ValueError(
+            f"stale_in_progress_seconds must be >= {MIN_STALE_IN_PROGRESS_SECONDS}"
+        )
+
     stmt = (
         select(TmsOperation)
         .where(
@@ -238,12 +246,12 @@ async def claim_for_reconciliation(
     current = OperationStatus(op.status)
     now = datetime.now(timezone.utc)
 
-    if current == OperationStatus.IN_PROGRESS and allow_stale_in_progress:
+    if current == OperationStatus.IN_PROGRESS:
         started = op.started_at or op.created_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
         cutoff = now - timedelta(seconds=stale_in_progress_seconds)
-        if started <= cutoff or stale_in_progress_seconds == 0:
+        if started <= cutoff:
             # Guarded two-step transition: IN_PROGRESS -> UNKNOWN -> RECONCILING
             assert_valid_transition(
                 current, OperationStatus.UNKNOWN_PENDING_RECONCILIATION
@@ -339,6 +347,45 @@ async def finalize_operation(
     return op
 
 
+_NDR_STATUS_BY_OPERATION: dict[str, str] = {
+    "reattempt": "reattempt_scheduled",
+    "payment_mode": "prepaid_pending",
+    "rto": "rto_confirmed",
+    "opt_out": "opted_out",
+}
+_TERMINAL_NDR_STATUSES: tuple[str, ...] = ("closed", "rto_confirmed", "opted_out")
+
+
+async def _resolve_target_ndr_case_id(
+    session: AsyncSession,
+    *,
+    op: TmsOperation,
+    shipment_id: UUID,
+) -> UUID | None:
+    """Resolve the tenant-scoped active NDR case ID when omitted from the request."""
+    if op.ndr_case_id is not None:
+        return op.ndr_case_id
+
+    stmt = (
+        select(NdrCase.id)
+        .where(
+            NdrCase.tms_key_hash == op.tms_key_hash,
+            NdrCase.shipment_id == shipment_id,
+            NdrCase.ndr_status.notin_(_TERMINAL_NDR_STATUSES),
+        )
+        .order_by(
+            case((NdrCase.ndr_status == "open", 0), else_=1),
+            NdrCase.attempted_at.desc(),
+            NdrCase.attempt_no.desc(),
+            NdrCase.created_at.desc(),
+            NdrCase.id.desc(),
+        )
+        .limit(1)
+        .with_for_update()
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def _apply_confirmed_mutation_to_local_records(
     session: AsyncSession,
     *,
@@ -358,7 +405,7 @@ async def _apply_confirmed_mutation_to_local_records(
     shipment = (await session.execute(ship_stmt)).scalar_one()
     shipment.delivery_status = mutation.status
     shipment.payment_mode = mutation.payment_mode
-    shipment.payment_link = mutation.payment_link
+    shipment.payment_link = validate_payment_link(mutation.payment_link)
     shipment.opted_out = mutation.opted_out
     shipment.address_city = mutation.address.city
     shipment.address_pincode = mutation.address.pincode
@@ -386,20 +433,18 @@ async def _apply_confirmed_mutation_to_local_records(
         )
         await session.execute(opt_stmt)
 
-    if op.ndr_case_id is not None:
-        ndr_status_map = {
-            "reattempt": "reattempt_scheduled",
-            "payment_mode": "prepaid_pending",
-            "rto": "rto_confirmed",
-            "opt_out": "opted_out",
-        }
-        new_ndr_status = ndr_status_map.get(op.operation_type)
-        if new_ndr_status is not None:
+    new_ndr_status = _NDR_STATUS_BY_OPERATION.get(op.operation_type)
+    if new_ndr_status is not None:
+        target_ndr_case_id = await _resolve_target_ndr_case_id(
+            session, op=op, shipment_id=shipment.id
+        )
+        if target_ndr_case_id is not None:
             await session.execute(
                 update(NdrCase)
                 .where(
-                    NdrCase.id == op.ndr_case_id,
+                    NdrCase.id == target_ndr_case_id,
                     NdrCase.tms_key_hash == op.tms_key_hash,
+                    NdrCase.shipment_id == shipment.id,
                 )
                 .values(ndr_status=new_ndr_status, updated_at=now)
             )

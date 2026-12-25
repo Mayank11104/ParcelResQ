@@ -4,10 +4,18 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.shared.security import sanitize_optional_payment_link
 
 
-class RecoveryBaseRequest(BaseModel):
+class StrictRequestModel(BaseModel):
+    """Base schema for caller-supplied request bodies forbidding unexpected fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class RecoveryBaseRequest(StrictRequestModel):
     """Shared recovery request metadata for tenant-scoped operations."""
 
     awb: str = Field(min_length=1, max_length=64)
@@ -47,7 +55,7 @@ class RecoveryOptOutRequest(RecoveryBaseRequest):
     """Register permanent customer opt-out (STOP)."""
 
 
-class ReconcileOperationRequest(BaseModel):
+class ReconcileOperationRequest(StrictRequestModel):
     """Optional caller-provided address payload if reconciling a crashed address op."""
 
     line1: str | None = Field(default=None, max_length=255)
@@ -79,6 +87,29 @@ class TmsOperationResponse(BaseModel):
     reconciliation_outcome: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("payment_link", mode="before")
+    @classmethod
+    def _validate_payment_link_output(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return None
+        return sanitize_optional_payment_link(value)
+
+    @field_validator("response_payload", mode="before")
+    @classmethod
+    def _sanitize_response_payload_link(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "payment_link" in value:
+            sanitized = dict(value)
+            raw_link = sanitized.get("payment_link")
+            sanitized["payment_link"] = (
+                sanitize_optional_payment_link(raw_link)
+                if isinstance(raw_link, str)
+                else None
+            )
+            return sanitized
+        return value
 
 
 class TmsOperationListResponse(BaseModel):
