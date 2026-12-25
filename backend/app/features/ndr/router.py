@@ -20,7 +20,13 @@ from app.features.ndr.schemas import (
     WebhookIngestResponse,
 )
 from app.integrations.dellivery_tms import DelliveryTMSError, DelliveryTMSClient
-from app.shared.dependencies import TenantContext, get_tenant_context, get_tms_client
+from app.shared.dependencies import (
+    TenantContext,
+    get_tenant_context,
+    get_tms_client,
+    get_webhook_tenant_context,
+)
+from app.shared.security import redact_sensitive_text
 
 router = APIRouter(prefix="/api", tags=["NDR Management"])
 _ingestion_service = NdrIngestionService()
@@ -124,20 +130,27 @@ async def poll_ndrs_from_tms(
             per_page=per_page,
         )
     except DelliveryTMSError as exc:
+        upstream_status = (
+            status.HTTP_502_BAD_GATEWAY
+            if exc.status_code is None
+            or exc.status_code in (401, 403)
+            or exc.status_code >= 500
+            else exc.status_code
+        )
         raise HTTPException(
-            status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
-            detail=exc.message,
+            status_code=upstream_status,
+            detail=redact_sensitive_text(exc.message),
         ) from exc
 
 
 @router.post("/webhooks/tms", response_model=WebhookIngestResponse)
 async def receive_tms_webhook(
     payload: Any = Body(...),
-    tenant: TenantContext = Depends(get_tenant_context),
+    tenant: TenantContext = Depends(get_webhook_tenant_context),
     tms_client: DelliveryTMSClient = Depends(get_tms_client),
     session: AsyncSession = Depends(get_db_session),
 ) -> WebhookIngestResponse:
-    """Accept incoming TMS webhook events defensively and hydrate via TMS GET APIs."""
+    """Accept authenticated TMS webhook events and hydrate strictly via TMS GET APIs."""
     try:
         return await _ingestion_service.ingest_webhook(
             session,
@@ -148,10 +161,17 @@ async def receive_tms_webhook(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
+            detail=redact_sensitive_text(str(exc)),
         ) from exc
     except DelliveryTMSError as exc:
+        upstream_status = (
+            status.HTTP_502_BAD_GATEWAY
+            if exc.status_code is None
+            or exc.status_code in (401, 403)
+            or exc.status_code >= 500
+            else exc.status_code
+        )
         raise HTTPException(
-            status_code=exc.status_code or status.HTTP_502_BAD_GATEWAY,
-            detail=exc.message,
+            status_code=upstream_status,
+            detail=redact_sensitive_text(exc.message),
         ) from exc

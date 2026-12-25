@@ -3,7 +3,6 @@
 import logging
 from typing import Any, Literal
 
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.features.ndr.repository import upsert_ndr_batch
@@ -16,6 +15,7 @@ from app.integrations.dellivery_tms import (
 )
 from app.shared.dependencies import TenantContext
 from app.shared.enums import RequestPriority
+from app.shared.security import InvalidPaymentLinkError, validate_payment_link
 
 logger = logging.getLogger(__name__)
 
@@ -38,21 +38,6 @@ def _extract_awb_from_webhook(payload: Any) -> str | None:
     return None
 
 
-def _try_parse_webhook_ndr_item(payload: dict[str, Any]) -> NdrEventItem | None:
-    candidates = [payload]
-    for container_key in ("data", "ndr"):
-        nested = payload.get(container_key)
-        if isinstance(nested, dict):
-            candidates.append(nested)
-
-    for candidate in candidates:
-        try:
-            return NdrEventItem.model_validate(candidate)
-        except ValidationError:
-            continue
-    return None
-
-
 class NdrIngestionService:
     """Unified tenant-scoped NDR ingestion service used by polling and webhooks."""
 
@@ -65,15 +50,19 @@ class NdrIngestionService:
         source: Literal["polling", "webhook"],
         shipments_by_awb: dict[str, ShipmentDetail] | None = None,
     ) -> tuple[int, int]:
-        """Persist NDR events through the shared idempotent upsert pipeline."""
-        created, updated = await upsert_ndr_batch(
-            session,
-            tms_key_hash=tms_key_hash,
-            items=items,
-            source=source,
-            shipments_by_awb=shipments_by_awb,
-        )
-        await session.commit()
+        """Persist NDR events atomically through the shared chunked upsert pipeline."""
+        try:
+            created, updated = await upsert_ndr_batch(
+                session,
+                tms_key_hash=tms_key_hash,
+                items=items,
+                source=source,
+                shipments_by_awb=shipments_by_awb,
+            )
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
         return created, updated
 
     async def poll_open_ndrs(
@@ -119,8 +108,9 @@ class NdrIngestionService:
         tms_client: DelliveryTMSClient,
         payload: Any,
     ) -> WebhookIngestResponse:
-        """Handle incoming webhook defensively, hydrating from TMS GET endpoints.
+        """Handle incoming webhook strictly by hydrating authoritative state from TMS GET APIs.
 
+        Never persists untrusted webhook JSON when TMS hydration fails.
         Never claims cryptographic webhook authenticity because no signature header
         is documented by the Dellivery TMS sandbox.
         """
@@ -128,7 +118,6 @@ class NdrIngestionService:
         if not awb:
             raise ValueError("Webhook payload does not contain an identifiable AWB")
 
-        hydrated_from_tms = False
         items: list[NdrEventItem] = []
         shipments_by_awb: dict[str, ShipmentDetail] = {}
 
@@ -140,9 +129,13 @@ class NdrIngestionService:
             )
             if ndr_resp.data:
                 items = ndr_resp.data
-                hydrated_from_tms = True
         except TMSNotFoundError:
             pass
+
+        if not items:
+            raise ValueError(
+                f"Webhook hydration failed: no NDR record found in TMS for AWB {awb}"
+            )
 
         try:
             shipment_detail = await tms_client.get_shipment(
@@ -150,20 +143,16 @@ class NdrIngestionService:
                 api_key=tenant.raw_api_key,
                 priority=RequestPriority.LIVE,
             )
+            validate_payment_link(shipment_detail.payment_link)
             shipments_by_awb[awb] = shipment_detail
-            hydrated_from_tms = True
-        except TMSNotFoundError:
-            pass
-
-        if not items and isinstance(payload, dict):
-            fallback_item = _try_parse_webhook_ndr_item(payload)
-            if fallback_item is not None and fallback_item.awb == awb:
-                items = [fallback_item]
-
-        if not items:
+        except InvalidPaymentLinkError as exc:
             raise ValueError(
-                f"No valid NDR event found for AWB {awb} in TMS or webhook payload"
-            )
+                "Webhook hydration rejected: TMS shipment returned an unsafe payment link"
+            ) from exc
+        except TMSNotFoundError as exc:
+            raise ValueError(
+                f"Webhook hydration failed: shipment {awb} not found in TMS"
+            ) from exc
 
         created, updated = await self.ingest_items(
             session,
@@ -173,10 +162,9 @@ class NdrIngestionService:
             shipments_by_awb=shipments_by_awb,
         )
         logger.info(
-            "Webhook ingested for tenant=%s awb=%s hydrated=%s created=%s updated=%s",
+            "Webhook ingested for tenant=%s awb=%s hydrated=True created=%s updated=%s",
             tenant.masked_key,
             awb,
-            hydrated_from_tms,
             created,
             updated,
         )
@@ -184,7 +172,7 @@ class NdrIngestionService:
             accepted=True,
             authenticity_verified=False,
             awb=awb,
-            hydrated_from_tms=hydrated_from_tms,
+            hydrated_from_tms=True,
             created_count=created,
             updated_count=updated,
         )

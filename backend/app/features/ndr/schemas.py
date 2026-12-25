@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.shared.security import sanitize_optional_payment_link
 
 
 class ShipmentSummaryResponse(BaseModel):
@@ -28,6 +30,13 @@ class ShipmentSummaryResponse(BaseModel):
     next_attempt_slot: str | None = None
     opted_out: bool
     payment_link: str | None = None
+
+    @field_validator("payment_link", mode="before")
+    @classmethod
+    def _sanitize_payment_link(cls, value: Any) -> str | None:
+        if not isinstance(value, str):
+            return None
+        return sanitize_optional_payment_link(value)
     last_synced_at: datetime
     created_at: datetime
     updated_at: datetime
