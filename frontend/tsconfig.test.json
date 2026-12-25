@@ -1,0 +1,26 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": ".next/test-dist",
+    "rootDir": ".",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "types": ["node"]
+  },
+  "include": [
+    "__tests__/**/*.ts",
+    "__tests__/**/*.tsx",
+    "features/dashboard/**/*.ts",
+    "features/dashboard/**/*.tsx",
+    "features/ndr/**/*.ts",
+    "features/ndr/**/*.tsx",
+    "features/conversations/**/*.ts",
+    "features/conversations/**/*.tsx",
+    "features/chat/**/*.ts",
+    "features/chat/**/*.tsx",
+    "lib/**/*.ts",
+    "app/api/**/*.ts"
+  ],
+  "exclude": ["node_modules", ".next"]
+}

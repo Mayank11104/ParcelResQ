@@ -1,25 +1,209 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Base Surfaces */
+  --bg-page: #F8F7F1;
+  --bg-panel: #EFEEE8;
+  --bg-chip: #E9E8E2;
+  --bg-card: #FFFFFF;
+  --bg-strong: #F1F0EB;
+  --bg-dark: #000000;
+
+  /* Text Colors */
+  --text-primary: #111111;
+  --text-secondary: #66706D;
+  --text-tertiary: #6D7572;
+  --text-inverse: #F4F3EE;
+  --text-accent: #254B47;
+  --text-accent-soft: #9CC2BB;
+
+  /* Border Colors */
+  --border-subtle: #E9E8E2;
+  --border-default: #D9D8D1;
+  --border-strong: #66706D;
+  --border-focus: #254B47;
+
+  /* Typography Scale & Line Heights */
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-md: 13px;
+  --font-base: 14px;
+  --font-lg: 14.5px;
+  --font-xl: 15px;
+  --font-2xl: 16px;
+  --font-3xl: 18px;
+  --font-4xl: 21px;
+  --font-display: 32px;
+  --font-hero: 56px;
+
+  --line-tight: 1.15;
+  --line-heading: 1.35;
+  --line-body: 1.5;
+  --line-compact: 1.35;
+
+  /* Spacing Scale (ML.ai Infinite) */
+  --space-1: 2px;
+  --space-2: 3px;
+  --space-3: 4px;
+  --space-4: 6px;
+  --space-5: 7px;
+  --space-6: 8px;
+  --space-7: 10px;
+  --space-8: 11px;
+  --space-9: 12px;
+  --space-10: 14px;
+  --space-11: 16px;
+  --space-12: 18px;
+  --space-13: 20px;
+  --space-14: 24px;
+  --space-15: 32px;
+  --space-16: 40px;
+  --space-17: 48px;
+  --space-18: 64px;
+  --space-19: 80px;
+
+  /* Motion Durations */
+  --motion-instant: 120ms;
+  --motion-fast: 200ms;
+  --motion-normal: 400ms;
+}
+
+@theme static {
+  /* Accent & Semantic Status Colors */
+  --color-mint: #7FF8D2;
+  --color-coral: #FF8A6B;
+  --color-lilac: #C6B5FF;
+  --color-butter: #FFE9B5;
+  --color-success: #34D399;
+  --color-warning: #FBBF24;
+  --color-error: #F87171;
+
+  /* Radius & Shape System */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+  --radius-2xl: 12px;
+  --radius-3xl: 16px;
+  --radius-pill: 999px;
+
+  /* Shadows & Elevation */
+  --shadow-none: none;
+  --shadow-sm: 0 1px 2px 0 rgb(17 17 17 / 0.05);
+  --shadow-panel: 0 4px 12px -2px rgb(17 17 17 / 0.08), 0 1px 3px 0 rgb(17 17 17 / 0.04);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-google-sans-flex);
+  /* Primary Font Stack */
+  --font-sans:
+    var(--font-host-grotesk), "Host Grotesk", "Host Grotesk Fallback", ui-sans-serif,
+    system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  /* Semantic Surface, Text & Border Color Utilities */
+  --color-bg-page: var(--bg-page);
+  --color-bg-panel: var(--bg-panel);
+  --color-bg-chip: var(--bg-chip);
+  --color-bg-card: var(--bg-card);
+  --color-bg-strong: var(--bg-strong);
+  --color-bg-dark: var(--bg-dark);
+
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-text-inverse: var(--text-inverse);
+  --color-text-accent: var(--text-accent);
+  --color-text-accent-soft: var(--text-accent-soft);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
+  --color-border-focus: var(--border-focus);
+
+  /* Typography Size & Line-Height Utilities */
+  --text-xs: var(--font-xs);
+  --text-xs--line-height: var(--line-compact);
+  --text-sm: var(--font-sm);
+  --text-sm--line-height: var(--line-compact);
+  --text-md: var(--font-md);
+  --text-md--line-height: var(--line-body);
+  --text-base: var(--font-base);
+  --text-base--line-height: var(--line-body);
+  --text-lg: var(--font-lg);
+  --text-lg--line-height: var(--line-body);
+  --text-xl: var(--font-xl);
+  --text-xl--line-height: var(--line-heading);
+  --text-2xl: var(--font-2xl);
+  --text-2xl--line-height: var(--line-heading);
+  --text-3xl: var(--font-3xl);
+  --text-3xl--line-height: var(--line-heading);
+  --text-4xl: var(--font-4xl);
+  --text-4xl--line-height: var(--line-heading);
+  --text-display: var(--font-display);
+  --text-display--line-height: var(--line-tight);
+  --text-hero: var(--font-hero);
+  --text-hero--line-height: var(--line-tight);
+
+  --leading-tight: var(--line-tight);
+  --leading-heading: var(--line-heading);
+  --leading-body: var(--line-body);
+  --leading-compact: var(--line-compact);
+
+  /* Spacing Utilities */
+  --spacing-1: var(--space-1);
+  --spacing-2: var(--space-2);
+  --spacing-3: var(--space-3);
+  --spacing-4: var(--space-4);
+  --spacing-5: var(--space-5);
+  --spacing-6: var(--space-6);
+  --spacing-7: var(--space-7);
+  --spacing-8: var(--space-8);
+  --spacing-9: var(--space-9);
+  --spacing-10: var(--space-10);
+  --spacing-11: var(--space-11);
+  --spacing-12: var(--space-12);
+  --spacing-13: var(--space-13);
+  --spacing-14: var(--space-14);
+  --spacing-15: var(--space-15);
+  --spacing-16: var(--space-16);
+  --spacing-17: var(--space-17);
+  --spacing-18: var(--space-18);
+  --spacing-19: var(--space-19);
+
+  /* Motion Durations */
+  --transition-duration-instant: var(--motion-instant);
+  --transition-duration-fast: var(--motion-fast);
+  --transition-duration-normal: var(--motion-normal);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html {
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+  }
+
+  body {
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--font-md);
+    line-height: var(--line-body);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

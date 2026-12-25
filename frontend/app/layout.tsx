@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
-import { Google_Sans_Flex } from "next/font/google";
+import { Host_Grotesk } from "next/font/google";
 import "./globals.css";
 
-const googleSansFlex = Google_Sans_Flex({
-  variable: "--font-google-sans-flex",
+const hostGrotesk = Host_Grotesk({
+  weight: ["400", "500", "600", "700"],
   subsets: ["latin"],
-  adjustFontFallback: false,
+  variable: "--font-host-grotesk",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -15,11 +16,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="en"
-      className={`${googleSansFlex.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col font-sans">{children}</body>
+    <html lang="en" className={`${hostGrotesk.variable} h-full antialiased`}>
+      <body className="min-h-full flex flex-col bg-bg-page text-text-primary font-sans">
+        {children}
+      </body>
     </html>
   );
 }

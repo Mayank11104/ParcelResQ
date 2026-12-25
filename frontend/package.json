@@ -6,10 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "tsc -p tsconfig.test.json && node -r ./__tests__/register-paths.cjs --test .next/test-dist/__tests__/dashboard.test.js .next/test-dist/__tests__/ndr.test.js .next/test-dist/__tests__/conversations.test.js .next/test-dist/__tests__/chat.test.js"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",
+    "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "postcss": "^8.5.35",
     "react": "19.3.1",
