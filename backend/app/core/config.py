@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     dellivery_tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
     dellivery_tms_api_key: SecretStr | None = None
 
+    # ParcelResQ Perimeter Authentication (strictly separate from TMS keys; fail closed if unset)
+    ops_api_key: SecretStr | None = None
+    webhook_ingest_secret: SecretStr | None = None
+    webhook_tms_api_key: SecretStr | None = None
+
     # Engineering safety cap (25 RPM) below the documented 30 RPM TMS ceiling
     tms_rate_limit_rpm: int = 25
     tms_rate_limit_window_seconds: float = 60.0
