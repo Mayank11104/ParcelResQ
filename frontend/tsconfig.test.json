@@ -19,6 +19,10 @@
     "features/conversations/**/*.tsx",
     "features/chat/**/*.ts",
     "features/chat/**/*.tsx",
+    "features/auth/**/*.ts",
+    "features/auth/**/*.tsx",
+    "features/landing/**/*.ts",
+    "features/landing/**/*.tsx",
     "lib/**/*.ts",
     "app/api/**/*.ts"
   ],

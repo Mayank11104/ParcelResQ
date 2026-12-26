@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsc -p tsconfig.test.json && node -r ./__tests__/register-paths.cjs --test .next/test-dist/__tests__/dashboard.test.js .next/test-dist/__tests__/ndr.test.js .next/test-dist/__tests__/conversations.test.js .next/test-dist/__tests__/chat.test.js"
+    "test": "tsc -p tsconfig.test.json && node -r ./__tests__/register-paths.cjs --test .next/test-dist/__tests__/dashboard.test.js .next/test-dist/__tests__/ndr.test.js .next/test-dist/__tests__/conversations.test.js .next/test-dist/__tests__/conversations-bff.test.js .next/test-dist/__tests__/conversations-client.test.js .next/test-dist/__tests__/chat.test.js .next/test-dist/__tests__/customer-chat-bff.test.js .next/test-dist/__tests__/phase7-integration.test.js .next/test-dist/__tests__/landing.test.js .next/test-dist/__tests__/auth.test.js",
+    "test:e2e:live": "node scripts/verify-live-auth-e2e.mjs",
+    "test:e2e:conversations": "node scripts/verify-live-conversations-phase3.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.5",

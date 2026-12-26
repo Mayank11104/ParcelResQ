@@ -10,8 +10,9 @@ const hostGrotesk = Host_Grotesk({
 });
 
 export const metadata: Metadata = {
-  title: "ParcelResQ",
-  description: "ParcelResQ — Coming Soon",
+  title: "ParcelResQ — Save Parcels. Reduce RTO. Restore Trust.",
+  description:
+    "ParcelResQ is a delivery recovery and operations platform helping logistics teams reduce failed-delivery losses with structured workflows and human-supervised automation.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

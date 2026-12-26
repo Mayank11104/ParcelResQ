@@ -425,6 +425,10 @@ export async function handleNdrListProxy(
     ["reason_code", url.searchParams.get("reason_code")],
     ["language", url.searchParams.get("language")],
     ["awb", url.searchParams.get("awb")],
+    ["eligibility", url.searchParams.get("eligibility")],
+    ["recovery_status", url.searchParams.get("recovery_status")],
+    ["date_from", url.searchParams.get("date_from")],
+    ["date_to", url.searchParams.get("date_to")],
   ];
 
   for (const [key, raw] of optionalFilters) {
