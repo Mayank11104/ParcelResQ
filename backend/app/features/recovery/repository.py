@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,10 @@ class RecoveryResourceNotFoundError(Exception):
 
 class IdempotencyConflictError(Exception):
     """Raised when an idempotency key is reused with a different request fingerprint."""
+
+
+class OperationNotDueError(Exception):
+    """Raised when an operation's next_retry_at has not elapsed yet for automatic dispatch."""
 
 
 def compute_request_fingerprint(
@@ -197,21 +201,27 @@ async def claim_pending_operation(
     *,
     tms_key_hash: str,
     operation_id: UUID,
+    now: datetime | None = None,
 ) -> TmsOperation | None:
-    """Atomically transition PENDING -> IN_PROGRESS so only one caller executes TMS."""
-    now = datetime.now(timezone.utc)
+    """Atomically transition eligible PENDING -> IN_PROGRESS so only one caller executes TMS."""
+    effective_now = now or datetime.now(timezone.utc)
     stmt = (
         update(TmsOperation)
         .where(
             TmsOperation.id == operation_id,
             TmsOperation.tms_key_hash == tms_key_hash,
             TmsOperation.status == OperationStatus.PENDING.value,
+            or_(
+                TmsOperation.next_retry_at.is_(None),
+                TmsOperation.next_retry_at <= effective_now,
+            ),
         )
         .values(
             status=OperationStatus.IN_PROGRESS.value,
-            started_at=now,
+            started_at=effective_now,
+            next_retry_at=None,
             attempt_count=TmsOperation.attempt_count + 1,
-            updated_at=now,
+            updated_at=effective_now,
         )
         .returning(TmsOperation)
     )
@@ -224,6 +234,8 @@ async def claim_for_reconciliation(
     tms_key_hash: str,
     operation_id: UUID,
     stale_in_progress_seconds: int = MIN_STALE_IN_PROGRESS_SECONDS,
+    now: datetime | None = None,
+    respect_next_retry_at: bool = False,
 ) -> TmsOperation:
     """Lock and transition an uncertain or stale-crashed operation into RECONCILING."""
     if stale_in_progress_seconds < MIN_STALE_IN_PROGRESS_SECONDS:
@@ -244,13 +256,23 @@ async def claim_for_reconciliation(
         raise RecoveryResourceNotFoundError("TMS operation not found")
 
     current = OperationStatus(op.status)
-    now = datetime.now(timezone.utc)
+    effective_now = now or datetime.now(timezone.utc)
+
+    if current == OperationStatus.UNKNOWN_PENDING_RECONCILIATION and respect_next_retry_at:
+        if op.next_retry_at is not None:
+            retry_at = op.next_retry_at
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            if retry_at > effective_now:
+                raise OperationNotDueError(
+                    f"Operation {op.id} is not due for automatic reconciliation until {retry_at.isoformat()}"
+                )
 
     if current == OperationStatus.IN_PROGRESS:
         started = op.started_at or op.created_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
-        cutoff = now - timedelta(seconds=stale_in_progress_seconds)
+        cutoff = effective_now - timedelta(seconds=stale_in_progress_seconds)
         if started <= cutoff:
             # Guarded two-step transition: IN_PROGRESS -> UNKNOWN -> RECONCILING
             assert_valid_transition(
@@ -261,7 +283,8 @@ async def claim_for_reconciliation(
 
     assert_valid_transition(current, OperationStatus.RECONCILING)
     op.status = OperationStatus.RECONCILING.value
-    op.updated_at = now
+    op.next_retry_at = None
+    op.updated_at = effective_now
     return op
 
 
@@ -306,6 +329,10 @@ async def finalize_operation(
     error_message: str | None = None,
     reconciliation_outcome: str | None = None,
     mark_reconciled: bool = False,
+    next_retry_at: datetime | None = None,
+    clear_next_retry_at: bool = False,
+    audit_metadata_updates: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> TmsOperation:
     """Persist final outcome and sync Shipment/NdrCase/OptOut ONLY on SUCCEEDED."""
     stmt = (
@@ -320,7 +347,7 @@ async def finalize_operation(
     current = OperationStatus(op.status)
     assert_valid_transition(current, target_status)
 
-    now = datetime.now(timezone.utc)
+    effective_now = now or datetime.now(timezone.utc)
     op.status = target_status.value
     if tms_attempts_increment > 0:
         op.attempt_count = max(op.attempt_count, tms_attempts_increment)
@@ -330,20 +357,32 @@ async def finalize_operation(
     op.last_error_message = (
         redact_sensitive_text(error_message) if error_message else None
     )
-    op.updated_at = now
+    op.updated_at = effective_now
 
     if mark_reconciled:
-        op.reconciled_at = now
+        op.reconciled_at = effective_now
         op.reconciliation_outcome = reconciliation_outcome
 
+    if audit_metadata_updates:
+        merged_audit = dict(op.audit_metadata or {})
+        merged_audit.update(audit_metadata_updates)
+        op.audit_metadata = merged_audit
+
     if target_status in (OperationStatus.SUCCEEDED, OperationStatus.FAILED, OperationStatus.CANCELLED):
-        op.completed_at = now
+        op.completed_at = effective_now
+        op.next_retry_at = None
+    elif clear_next_retry_at:
+        op.next_retry_at = None
+    elif next_retry_at is not None:
+        op.next_retry_at = next_retry_at
 
     if target_status == OperationStatus.SUCCEEDED and mutation_response is not None:
         await _apply_confirmed_mutation_to_local_records(
-            session, op=op, mutation=mutation_response, now=now
+            session, op=op, mutation=mutation_response, now=effective_now
         )
 
+    await session.flush()
+    await session.refresh(op)
     return op
 
 
@@ -406,7 +445,8 @@ async def _apply_confirmed_mutation_to_local_records(
     shipment.delivery_status = mutation.status
     shipment.payment_mode = mutation.payment_mode
     shipment.payment_link = validate_payment_link(mutation.payment_link)
-    shipment.opted_out = mutation.opted_out
+    # Preserve monotonic local opt-out even if an in-flight non-opt-out mutation settles after Tx_STOP
+    shipment.opted_out = bool(shipment.opted_out or mutation.opted_out)
     shipment.address_city = mutation.address.city
     shipment.address_pincode = mutation.address.pincode
     shipment.address_landmark = mutation.address.landmark
@@ -491,6 +531,81 @@ async def list_operations(
         .all()
     )
     return rows, total
+
+
+async def discover_unfinished_operations(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+    stale_in_progress_seconds: int = MIN_STALE_IN_PROGRESS_SECONDS,
+    max_attempts: int = 5,
+    tms_key_hash: str | None = None,
+    operation_types: tuple[str, ...] | None = None,
+    limit: int = 25,
+) -> list[TmsOperation]:
+    """Discover durable unfinished TMS operations eligible for dispatch or reconciliation.
+
+    Uses PostgreSQL timestamps (`next_retry_at` and `started_at`/`created_at`) and
+    leverages `ix_tms_operations_pending_dispatch (status, operation_type, created_at)`.
+    Prioritizes `opt_out` operations first, then oldest `created_at`.
+
+    Note: Stale IN_PROGRESS rows are ALWAYS eligible for read-only reconciliation
+    even if `attempt_count >= max_attempts` so a potentially applied external
+    mutation is never stranded indefinitely; callers gate replays on `max_attempts`.
+    """
+    if stale_in_progress_seconds < MIN_STALE_IN_PROGRESS_SECONDS:
+        raise ValueError(
+            f"stale_in_progress_seconds must be >= {MIN_STALE_IN_PROGRESS_SECONDS}"
+        )
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
+    if limit < 1:
+        raise ValueError("limit must be >= 1")
+
+    effective_now = now or datetime.now(timezone.utc)
+    stale_cutoff = effective_now - timedelta(seconds=stale_in_progress_seconds)
+
+    due_retry = or_(
+        TmsOperation.next_retry_at.is_(None),
+        TmsOperation.next_retry_at <= effective_now,
+    )
+    not_exhausted = func.coalesce(
+        TmsOperation.audit_metadata["auto_retry_exhausted"].as_boolean(), False
+    ).is_(False)
+    pending_cond = and_(
+        TmsOperation.status == OperationStatus.PENDING.value,
+        due_retry,
+        TmsOperation.attempt_count < max_attempts,
+        not_exhausted,
+    )
+    stale_in_progress_cond = and_(
+        TmsOperation.status == OperationStatus.IN_PROGRESS.value,
+        func.coalesce(TmsOperation.started_at, TmsOperation.created_at) <= stale_cutoff,
+    )
+    unknown_cond = and_(
+        TmsOperation.status == OperationStatus.UNKNOWN_PENDING_RECONCILIATION.value,
+        due_retry,
+        TmsOperation.attempt_count < max_attempts,
+        not_exhausted,
+    )
+
+    conditions = [or_(pending_cond, stale_in_progress_cond, unknown_cond)]
+    if tms_key_hash is not None:
+        conditions.append(TmsOperation.tms_key_hash == tms_key_hash)
+    if operation_types is not None:
+        conditions.append(TmsOperation.operation_type.in_(operation_types))
+
+    priority_order = case(
+        (TmsOperation.operation_type == "opt_out", 0),
+        else_=1,
+    )
+    stmt = (
+        select(TmsOperation)
+        .where(*conditions)
+        .order_by(priority_order, TmsOperation.created_at.asc(), TmsOperation.id.asc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
 
 
 async def get_operation_by_id(
