@@ -139,3 +139,18 @@ def test_sec020_redact_sensitive_text_masks_url_query_params() -> None:
     assert "super_secret_token_999" not in redacted
     assert "hmac_abc123" not in redacted
     assert "https://pay.dellivery.example/p/99?[REDACTED_QUERY]" in redacted
+
+
+def test_sec01_redact_sensitive_text_masks_aws_keys_and_tokens() -> None:
+    sample_access_key = "AKIA" + ("1234567890ABCDEF")
+    sample_temp_key = "ASIA" + ("ABCDEF1234567890")
+    raw = (
+        f"aws_key={sample_access_key} temp={sample_temp_key} "
+        "aws_secret_access_key=fake_secret_val_999 x-amz-security-token=tok_xyz_123"
+    )
+    redacted = redact_sensitive_text(raw)
+    assert sample_access_key not in redacted
+    assert sample_temp_key not in redacted
+    assert "fake_secret_val_999" not in redacted
+    assert "tok_xyz_123" not in redacted
+    assert "[REDACTED_AWS_KEY]" in redacted

@@ -987,3 +987,165 @@ async def test_sec020_webhook_and_ndr_reject_or_strip_unsafe_payment_links(
         )
         assert detail_resp.status_code == 200
         assert detail_resp.json()["shipment"]["payment_link"] is None
+
+
+# ----------------------------------------------------------------------
+# Stage 5.2B Phase 1: Monotonic Shipment.opted_out Preservation Tests
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("existing_opt_out", "incoming_opt_out", "expected_opt_out", "case_tag"),
+    [
+        (False, False, False, "FF"),
+        (False, True, True, "FT"),
+        (True, False, True, "TF"),
+        (True, True, True, "TT"),
+    ],
+)
+async def test_phase1_upsert_ndr_batch_preserves_monotonic_opt_out(
+    db_session_factory,
+    existing_opt_out: bool,
+    incoming_opt_out: bool,
+    expected_opt_out: bool,
+    case_tag: str,
+) -> None:
+    """Shipment.opted_out must satisfy (existing OR incoming) across all 4 truth-table cases."""
+    from app.integrations.dellivery_tms.schemas import ShipmentDetail
+
+    awb = f"DLV_MONO_{case_tag}"
+    ndr_id = f"NDR_MONO_{case_tag}"
+    tenant_hash = hash_api_key(TENANT_A_KEY)
+
+    fake_tms = FakeDelliveryTMSTransport(valid_api_keys={TENANT_A_KEY})
+    fake_tms.seed_ndr(ndr_id=ndr_id, awb=awb, cod_amount=750)
+    item = NdrEventItem.model_validate(fake_tms.ndrs[-1])
+
+    detail_initial = ShipmentDetail.model_validate(
+        {**fake_tms.shipments[awb], "opted_out": existing_opt_out, "status": "NDR"}
+    )
+    detail_incoming = ShipmentDetail.model_validate(
+        {
+            **fake_tms.shipments[awb],
+            "opted_out": incoming_opt_out,
+            "status": "REATTEMPT_SCHEDULED",
+        }
+    )
+
+    async with db_session_factory() as session:
+        created, updated = await upsert_ndr_batch(
+            session,
+            tms_key_hash=tenant_hash,
+            items=[item],
+            source="polling",
+            shipments_by_awb={awb: detail_initial},
+        )
+        await session.commit()
+        assert (created, updated) == (1, 0)
+
+        created2, updated2 = await upsert_ndr_batch(
+            session,
+            tms_key_hash=tenant_hash,
+            items=[item],
+            source="polling",
+            shipments_by_awb={awb: detail_incoming},
+        )
+        await session.commit()
+        assert (created2, updated2) == (0, 1)
+
+        ship = (
+            await session.execute(
+                select(Shipment).where(
+                    Shipment.tms_key_hash == tenant_hash,
+                    Shipment.awb == awb,
+                )
+            )
+        ).scalar_one()
+        assert ship.opted_out is expected_opt_out
+        # Other shipment fields continue updating normally
+        assert ship.delivery_status == "REATTEMPT_SCHEDULED"
+
+
+async def test_phase1_repeated_ndr_refreshes_never_reset_opt_out_and_stay_tenant_isolated(
+    db_session_factory,
+) -> None:
+    """Repeated hydrated/unhydrated refreshes keep local opted_out=True per tenant."""
+    from app.integrations.dellivery_tms.schemas import ShipmentDetail
+
+    awb = "DLV_MONO_REP"
+    ndr_id = "NDR_MONO_REP"
+    tenant_a_hash = hash_api_key(TENANT_A_KEY)
+    tenant_b_hash = hash_api_key(TENANT_B_KEY)
+
+    fake_tms = FakeDelliveryTMSTransport(valid_api_keys={TENANT_A_KEY, TENANT_B_KEY})
+    fake_tms.seed_ndr(ndr_id=ndr_id, awb=awb, cod_amount=600)
+    item = NdrEventItem.model_validate(fake_tms.ndrs[-1])
+    detail_true = ShipmentDetail.model_validate(
+        {**fake_tms.shipments[awb], "opted_out": True}
+    )
+    detail_false = ShipmentDetail.model_validate(
+        {**fake_tms.shipments[awb], "opted_out": False, "status": "NDR"}
+    )
+
+    async with db_session_factory() as session:
+        # Tenant A opts out; Tenant B remains False on the same AWB
+        await upsert_ndr_batch(
+            session,
+            tms_key_hash=tenant_a_hash,
+            items=[item],
+            source="polling",
+            shipments_by_awb={awb: detail_true},
+        )
+        await upsert_ndr_batch(
+            session,
+            tms_key_hash=tenant_b_hash,
+            items=[item],
+            source="polling",
+            shipments_by_awb={awb: detail_false},
+        )
+        await session.commit()
+
+        # Three repeated hydrated refreshes with opted_out=False + one unhydrated refresh
+        for attempt in range(3):
+            refreshed = ShipmentDetail.model_validate(
+                {
+                    **fake_tms.shipments[awb],
+                    "opted_out": False,
+                    "status": f"NDR_SYNC_{attempt}",
+                }
+            )
+            await upsert_ndr_batch(
+                session,
+                tms_key_hash=tenant_a_hash,
+                items=[item],
+                source="polling",
+                shipments_by_awb={awb: refreshed},
+            )
+            await session.commit()
+
+        await upsert_ndr_batch(
+            session,
+            tms_key_hash=tenant_a_hash,
+            items=[item],
+            source="polling",
+            shipments_by_awb=None,
+        )
+        await session.commit()
+
+        ship_a = (
+            await session.execute(
+                select(Shipment).where(
+                    Shipment.tms_key_hash == tenant_a_hash, Shipment.awb == awb
+                )
+            )
+        ).scalar_one()
+        ship_b = (
+            await session.execute(
+                select(Shipment).where(
+                    Shipment.tms_key_hash == tenant_b_hash, Shipment.awb == awb
+                )
+            )
+        ).scalar_one()
+        assert ship_a.opted_out is True
+        assert ship_a.delivery_status == "NDR_SYNC_2"
+        assert ship_b.opted_out is False

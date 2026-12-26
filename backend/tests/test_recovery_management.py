@@ -589,13 +589,13 @@ async def test_4xx_429_5xx_timeout_and_commit_then_reset_reconciliation(
     async with hc, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as api:
-        # 1. TMS 4xx -> FAILED (never marks shipment scheduled)
+        # 1a. Verified pre-mutation 422 (BAD_DATE) -> FAILED without retry
         fake_tms.enqueue_fault(
             "POST",
             "/v1/shipments/DLV_F1/reattempt",
             FaultAction(
                 status_code=422,
-                body={"error": {"code": "CLOSED", "message": "Shipment closed"}},
+                body={"error": {"code": "BAD_DATE", "message": "Invalid date window"}},
             ),
         )
         r_4xx = await api.post(
@@ -605,7 +605,7 @@ async def test_4xx_429_5xx_timeout_and_commit_then_reset_reconciliation(
         )
         assert r_4xx.status_code == 200
         assert r_4xx.json()["status"] == "FAILED"
-        assert r_4xx.json()["last_error_code"] == "CLOSED"
+        assert r_4xx.json()["last_error_code"] == "BAD_DATE"
 
         # 2. TMS 429 Retry-After -> succeeds after waiting
         fake_tms.enqueue_fault(
@@ -1873,11 +1873,11 @@ async def test_ndr_status_unchanged_for_unconfirmed_states_and_isolated_from_unr
         )
         await session.commit()
 
-    # Faults: permanent 422 -> FAILED; timeout -> UNKNOWN; unsafe payment link -> UNKNOWN
+    # Faults: verified pre-mutation 422 (BAD_DATE) -> FAILED; timeout -> UNKNOWN; unsafe payment link -> UNKNOWN
     fake_tms.enqueue_fault(
         "POST",
         "/v1/shipments/DLV_UNC_FAIL/reattempt",
-        FaultAction(status_code=422, body={"error": {"code": "CLOSED", "message": "Closed"}}),
+        FaultAction(status_code=422, body={"error": {"code": "BAD_DATE", "message": "Invalid date"}}),
     )
     for _ in range(3):
         fake_tms.enqueue_fault(
