@@ -15,7 +15,7 @@ class InvalidPaymentLinkError(ValueError):
 
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
 _HEADER_SECRET_PATTERN = re.compile(
-    r"((?:x-ops-api-key|x-webhook-token|x-tms-api-key)\s*[:=]\s*)([^\s,;]+)",
+    r"((?:x-ops-api-key|x-webhook-token|x-tms-api-key|x-customer-token)\s*[:=]\s*)([^\s,;]+)",
     re.IGNORECASE,
 )
 _URL_QUERY_PATTERN = re.compile(
@@ -23,6 +23,11 @@ _URL_QUERY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _TMS_KEY_PATTERN = re.compile(r"\btms_[A-Za-z0-9_\-]{6,}\b")
+_AWS_ACCESS_KEY_PATTERN = re.compile(r"\b(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}\b")
+_AWS_SECRET_KV_PATTERN = re.compile(
+    r"((?:aws_secret_access_key|aws_session_token|x-amz-security-token|x-amz-credential)\s*[:=]\s*)([^\s,;\"']+)",
+    re.IGNORECASE,
+)
 _SENSITIVE_HEADER_KEYS = frozenset(
     {
         "authorization",
@@ -31,15 +36,20 @@ _SENSITIVE_HEADER_KEYS = frozenset(
         "x-ops-api-key",
         "x-tms-api-key",
         "x-webhook-token",
+        "x-customer-token",
+        "x-amz-security-token",
+        "x-amz-credential",
     }
 )
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact Bearer tokens, auth headers, URL query params, and TMS API keys from logs."""
+    """Redact Bearer tokens, auth headers, URL query params, AWS keys, and TMS API keys."""
     masked = _URL_QUERY_PATTERN.sub(r"\1?[REDACTED_QUERY]", text)
     masked = _BEARER_PATTERN.sub(r"\1[REDACTED]", masked)
     masked = _HEADER_SECRET_PATTERN.sub(r"\1[REDACTED]", masked)
+    masked = _AWS_SECRET_KV_PATTERN.sub(r"\1[REDACTED]", masked)
+    masked = _AWS_ACCESS_KEY_PATTERN.sub("[REDACTED_AWS_KEY]", masked)
     return _TMS_KEY_PATTERN.sub("[REDACTED_TMS_KEY]", masked)
 
 
