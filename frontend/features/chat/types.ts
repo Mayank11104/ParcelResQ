@@ -20,7 +20,57 @@ export type CustomerJourneyId =
 
 export type ChatSenderRole = "customer" | "assistant" | "operator" | "system";
 
-export type ChatMessageState = "sending" | "sent" | "failed" | "received";
+export type ChatMessageState =
+  | "sending"
+  | "sent"
+  | "failed"
+  | "received"
+  | "persisted"
+  | "accepted"
+  | "delivered"
+  | "read";
+
+export interface CustomerPendingConfirmation {
+  action_type: "reattempt" | "address" | "prepaid" | "rto";
+  action_version: number;
+  state_version: number;
+  action_fingerprint: string;
+  expires_at: string;
+  summary_label: string;
+  payload_summary: Record<string, unknown>;
+}
+
+export interface CustomerApiConversationContext {
+  status: string;
+  workflow_stage: string;
+  preferred_language: ChatLanguageCode;
+  human_takeover: boolean;
+  expires_at: string;
+  shipment: {
+    reference_code: string;
+    city_and_pincode: string;
+    payment_summary: string;
+    delivery_summary: string;
+    next_attempt_summary?: string | null;
+  } | null;
+  pending_confirmation: CustomerPendingConfirmation | null;
+}
+
+export interface CustomerApiMessage {
+  id: string;
+  sender_role: ChatSenderRole;
+  content: string;
+  language: string | null;
+  delivery_state: ChatMessageState;
+  created_at: string;
+}
+
+export interface CustomerApiConfirmResult {
+  outcome: "confirmed" | "pending_reconciliation" | "failed_escalated";
+  message: string;
+  workflow_stage: string;
+  payment_link: string | null;
+}
 
 export interface CustomerChatMessage {
   id: string;

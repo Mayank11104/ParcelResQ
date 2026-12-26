@@ -45,6 +45,10 @@ export const CUSTOMER_CHAT_LOCALES: Record<ChatLanguageCode, CustomerChatLocaleC
       sent: "Sent",
       failed: "Not sent",
       received: "Received",
+      persisted: "Saved",
+      accepted: "Submitted",
+      delivered: "Delivered",
+      read: "Viewed",
     },
     privacyNotice:
       "Reply STOP anytime to stop delivery updates. Never share banking PINs or passwords here.",
@@ -145,6 +149,10 @@ export const CUSTOMER_CHAT_LOCALES: Record<ChatLanguageCode, CustomerChatLocaleC
       sent: "भेजा गया",
       failed: "भेजा नहीं गया",
       received: "प्राप्त",
+      persisted: "सहेजा गया",
+      accepted: "प्रस्तुत",
+      delivered: "पहुँचाया गया",
+      read: "देखा गया",
     },
     privacyNotice:
       "संदेश बंद करने के लिए STOP लिखें। यहाँ कभी भी अपना पिन या पासवर्ड साझा न करें।",
@@ -245,6 +253,10 @@ export const CUSTOMER_CHAT_LOCALES: Record<ChatLanguageCode, CustomerChatLocaleC
       sent: "Bheja gaya",
       failed: "Nahi bheja gaya",
       received: "Prapt",
+      persisted: "Save hua",
+      accepted: "Submit hua",
+      delivered: "Pahuncha",
+      read: "Dekha gaya",
     },
     privacyNotice:
       "Updates band karne ke liye STOP likhein. Yahan kabhi bhi bank PIN ya password share na karein.",
@@ -345,6 +357,10 @@ export const CUSTOMER_CHAT_LOCALES: Record<ChatLanguageCode, CustomerChatLocaleC
       sent: "அனுப்பப்பட்டது",
       failed: "அனுப்பப்படவில்லை",
       received: "பெறப்பட்டது",
+      persisted: "சேமிக்கப்பட்டது",
+      accepted: "சமர்ப்பிக்கப்பட்டது",
+      delivered: "வழங்கப்பட்டது",
+      read: "பார்க்கப்பட்டது",
     },
     privacyNotice:
       "செய்திகளை நிறுத்த STOP எனப் பதிலளிக்கவும். வங்கி PIN அல்லது கடவுச்சொல்லை ஒருபோதும் பகிர வேண்டாம்.",
