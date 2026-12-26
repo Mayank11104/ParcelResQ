@@ -61,7 +61,25 @@ class NdrCaseSummaryResponse(BaseModel):
     address_city: str
     address_pincode: str
     ingestion_source: str
+    opted_out: bool = False
+    customer_display_name: str | None = None
+    customer_phone_masked: str | None = None
+    items_summary: list[dict[str, Any]] = Field(default_factory=list)
+    eligibility_status: str | None = None
+    eligibility_reason: str | None = None
+    recovery_status: str | None = None
+    conversation_id: UUID | None = None
     created_at: datetime
+    updated_at: datetime
+
+
+class NdrRecentOperationSummary(BaseModel):
+    id: UUID
+    operation_type: str
+    status: str
+    attempt_count: int
+    last_error_code: str | None = None
+    reconciliation_outcome: str | None = None
     updated_at: datetime
 
 
@@ -69,6 +87,7 @@ class NdrCaseDetailResponse(NdrCaseSummaryResponse):
     """Full NDR case detail response including minimized shipment metadata."""
 
     shipment: ShipmentSummaryResponse
+    recent_operations: list[NdrRecentOperationSummary] = Field(default_factory=list)
 
 
 class NdrCaseListResponse(BaseModel):

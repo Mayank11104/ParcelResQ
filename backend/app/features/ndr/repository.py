@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -154,7 +154,11 @@ async def upsert_ndr_batch(
                     "address_landmark": shipment_stmt.excluded.address_landmark,
                     "next_attempt_date": shipment_stmt.excluded.next_attempt_date,
                     "next_attempt_slot": shipment_stmt.excluded.next_attempt_slot,
-                    "opted_out": shipment_stmt.excluded.opted_out,
+                    # Monotonic opt-out preservation: local True must never reset to False on TMS sync lag
+                    "opted_out": or_(
+                        Shipment.opted_out,
+                        shipment_stmt.excluded.opted_out,
+                    ),
                     "payment_link": shipment_stmt.excluded.payment_link,
                 }
             )
@@ -239,11 +243,20 @@ async def list_ndr_cases(
     reason_code: str | None = None,
     language: str | None = None,
     awb: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    eligibility: str | None = None,
+    recovery_status: str | None = None,
+    max_ndr_age_hours: int = 72,
     page: int = 1,
     per_page: int = 20,
 ) -> tuple[list[NdrCase], int]:
-    """List tenant-scoped NDR cases with filtering and pagination."""
-    conditions = [NdrCase.tms_key_hash == tms_key_hash]
+    """List tenant-scoped NDR cases with server-side filtering and pagination."""
+    from datetime import timedelta
+    from app.features.conversations.models import Conversation
+    from app.features.recovery.models import CustomerOptOut, TmsOperation
+
+    conditions: list[Any] = [NdrCase.tms_key_hash == tms_key_hash]
     if status:
         conditions.append(NdrCase.ndr_status == status)
     if reason_code:
@@ -255,6 +268,51 @@ async def list_ndr_cases(
             conditions.append(NdrCase.preferred_language == language)
     if awb:
         conditions.append(NdrCase.awb == awb)
+    if date_from is not None:
+        conditions.append(NdrCase.attempted_at >= date_from)
+    if date_to is not None:
+        conditions.append(NdrCase.attempted_at <= date_to)
+
+    if eligibility in ("eligible", "ineligible"):
+        age_cutoff = datetime.now(timezone.utc) - timedelta(hours=max_ndr_age_hours)
+        opt_out_subq = select(CustomerOptOut.customer_phone_hash).where(
+            CustomerOptOut.tms_key_hash == tms_key_hash
+        )
+        eligible_ids = (
+            select(NdrCase.id)
+            .join(
+                Shipment,
+                (Shipment.tms_key_hash == NdrCase.tms_key_hash)
+                & (Shipment.id == NdrCase.shipment_id),
+            )
+            .where(
+                NdrCase.tms_key_hash == tms_key_hash,
+                NdrCase.ndr_status == "open",
+                NdrCase.attempted_at >= age_cutoff,
+                Shipment.delivery_status == "NDR",
+                Shipment.opted_out.is_(False),
+                Shipment.customer_phone_hash.notin_(opt_out_subq),
+            )
+        )
+        if eligibility == "eligible":
+            conditions.append(NdrCase.id.in_(eligible_ids))
+        else:
+            conditions.append(NdrCase.id.notin_(eligible_ids))
+
+    if recovery_status:
+        rs = recovery_status.strip().lower()
+        if rs == "uncontacted":
+            contacted_case_ids = select(Conversation.ndr_case_id).where(
+                Conversation.tms_key_hash == tms_key_hash,
+                Conversation.ndr_case_id.is_not(None),
+            )
+            conditions.append(NdrCase.id.notin_(contacted_case_ids))
+        else:
+            matching_ship_ids = select(TmsOperation.shipment_id).where(
+                TmsOperation.tms_key_hash == tms_key_hash,
+                TmsOperation.status == recovery_status.strip().upper(),
+            )
+            conditions.append(NdrCase.shipment_id.in_(matching_ship_ids))
 
     count_stmt = select(func.count()).select_from(NdrCase).where(*conditions)
     total = int((await session.execute(count_stmt)).scalar_one())
