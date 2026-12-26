@@ -17,6 +17,10 @@ alembic
 
 # Utilities
 python-multipart
+cryptography
+
+# AWS SDK
+boto3
 
 # Testing
 pytest

@@ -81,6 +81,11 @@ eggs/
 .env.*
 !.env.example
 
+# AWS local credentials & key material
+.aws/
+*.pem
+*aws*credentials*
+
 # Local databases
 *.db
 *.sqlite
