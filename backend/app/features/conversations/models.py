@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -17,12 +18,15 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 
 MAX_MESSAGE_CONTENT_LENGTH = 2000
+# Accommodates AES-256-GCM base64url envelope for up to 2,000 multibyte UTF-8 characters
+# (~8 KB worst-case) while application validation strictly enforces MAX_MESSAGE_CONTENT_LENGTH.
+MAX_STORED_MESSAGE_CONTENT_LENGTH = 12288
 MAX_NOTE_LENGTH = 2000
 
 CONVERSATION_STATUSES: tuple[str, ...] = (
@@ -42,8 +46,30 @@ MESSAGE_DELIVERY_STATES: tuple[str, ...] = (
     "received",
     "sending",
     "sent",
+    "persisted",
+    "accepted",
+    "delivered",
+    "read",
     "failed",
 )
+WORKFLOW_STAGES: tuple[str, ...] = (
+    "initial",
+    "collecting_details",
+    "awaiting_confirmation",
+    "executing",
+    "awaiting_reconciliation",
+    "completed_recovery",
+    "escalated",
+    "closed_opt_out",
+    "closed_polite",
+)
+PENDING_ACTION_TYPES: tuple[str, ...] = (
+    "reattempt",
+    "address",
+    "prepaid",
+    "rto",
+)
+MAX_REMINDER_COUNT = 1
 
 
 class Conversation(Base):
@@ -67,6 +93,39 @@ class Conversation(Base):
             "preferred_language IN ('en', 'hi', 'hinglish', 'ta')",
             name="ck_conversations_preferred_language_valid",
         ),
+        CheckConstraint(
+            "lease_generation >= 0",
+            name="ck_conversations_lease_gen_non_negative",
+        ),
+        CheckConstraint(
+            "state_version >= 0",
+            name="ck_conversations_state_version_non_negative",
+        ),
+        CheckConstraint(
+            "workflow_stage IN ("
+            "'initial', 'collecting_details', 'awaiting_confirmation', "
+            "'executing', 'awaiting_reconciliation', 'completed_recovery', "
+            "'escalated', 'closed_opt_out', 'closed_polite'"
+            ")",
+            name="ck_conversations_workflow_stage_valid",
+        ),
+        CheckConstraint(
+            "pending_action_version >= 0",
+            name="ck_conversations_pending_action_ver_non_negative",
+        ),
+        CheckConstraint(
+            "pending_action_type IS NULL OR "
+            "pending_action_type IN ('reattempt', 'address', 'prepaid', 'rto')",
+            name="ck_conversations_pending_action_type_valid",
+        ),
+        CheckConstraint(
+            "clarification_count >= 0",
+            name="ck_conversations_clarification_non_negative",
+        ),
+        CheckConstraint(
+            f"reminder_count >= 0 AND reminder_count <= {MAX_REMINDER_COUNT}",
+            name="ck_conversations_reminder_count_bounds",
+        ),
         ForeignKeyConstraint(
             ["tms_key_hash", "shipment_id"],
             ["shipments.tms_key_hash", "shipments.id"],
@@ -78,6 +137,12 @@ class Conversation(Base):
             ["ndr_cases.tms_key_hash", "ndr_cases.id"],
             ondelete="SET NULL (ndr_case_id)",
             name="fk_conversations_tenant_ndr_case",
+        ),
+        ForeignKeyConstraint(
+            ["tms_key_hash", "active_tms_operation_id"],
+            ["tms_operations.tms_key_hash", "tms_operations.id"],
+            ondelete="SET NULL (active_tms_operation_id)",
+            name="fk_conversations_tenant_active_tms_op",
         ),
         Index(
             "ix_conversations_tenant_activity",
@@ -105,6 +170,24 @@ class Conversation(Base):
             "customer_token_hash",
             unique=True,
             postgresql_where=text("customer_token_hash IS NOT NULL"),
+        ),
+        Index(
+            "ix_conversations_lease_expiry",
+            "processing_lease_expires_at",
+            postgresql_where=text("processing_lease_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_conversations_reminder_due",
+            "reminder_due_at",
+            postgresql_where=text(
+                "reminder_count = 0 AND reminder_due_at IS NOT NULL"
+            ),
+        ),
+        Index(
+            "ix_conversations_tenant_active_op",
+            "tms_key_hash",
+            "active_tms_operation_id",
+            postgresql_where=text("active_tms_operation_id IS NOT NULL"),
         ),
     )
 
@@ -158,6 +241,86 @@ class Conversation(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Stage 5.2B Phase 1 orchestration, lease fencing, draft, reminder & op-link foundations
+    processing_lease_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    lease_generation: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    processing_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    state_version: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    workflow_stage: Mapped[str] = mapped_column(
+        String(40),
+        nullable=False,
+        default="initial",
+        server_default=text("'initial'"),
+    )
+    pending_action_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    pending_action_type: Mapped[str | None] = mapped_column(
+        String(32), nullable=True
+    )
+    pending_action_fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    # Non-PII normalized slots only; raw addresses/phones must NEVER be placed here
+    pending_action_payload: Mapped[dict[str, object] | None] = mapped_column(
+        JSONB, nullable=True
+    )
+    # AES-256-GCM ciphertext only (key provisioned externally via ADDRESS_DRAFT_ENCRYPTION_KEY)
+    pending_address_draft_ciphertext: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    pending_action_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    clarification_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    handoff_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reminder_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    reminder_due_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_reminder_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    active_tms_operation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    # Phase 6 legal/compliance hold preventing automated retention purging
+    legal_hold: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -179,7 +342,10 @@ class ConversationMessage(Base):
             name="ck_conv_messages_sender_role",
         ),
         CheckConstraint(
-            "delivery_state IN ('received', 'sending', 'sent', 'failed')",
+            "delivery_state IN ("
+            "'received', 'sending', 'sent', 'persisted', 'accepted', "
+            "'delivered', 'read', 'failed'"
+            ")",
             name="ck_conv_messages_delivery_state",
         ),
         CheckConstraint(
@@ -187,7 +353,7 @@ class ConversationMessage(Base):
             name="ck_conv_messages_language_valid",
         ),
         CheckConstraint(
-            f"char_length(content) >= 1 AND char_length(content) <= {MAX_MESSAGE_CONTENT_LENGTH}",
+            f"char_length(content) >= 1 AND char_length(content) <= {MAX_STORED_MESSAGE_CONTENT_LENGTH}",
             name="ck_conv_messages_content_length",
         ),
         ForeignKeyConstraint(

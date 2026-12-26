@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.database import Base
 
 # Import all ORM models so Base.metadata includes them for autogenerate
+import app.features.automation.models  # noqa: F401
 import app.features.conversations.models  # noqa: F401
 import app.features.ndr.models  # noqa: F401
 import app.features.recovery.models  # noqa: F401

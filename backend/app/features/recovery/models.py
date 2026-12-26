@@ -47,6 +47,12 @@ class TmsOperation(Base):
         Index("ix_tms_operations_tenant_awb", "tms_key_hash", "awb"),
         Index("ix_tms_operations_tenant_status", "tms_key_hash", "status"),
         Index("ix_tms_operations_type_created", "operation_type", "created_at"),
+        Index(
+            "ix_tms_operations_pending_dispatch",
+            "status",
+            "operation_type",
+            "created_at",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -85,6 +91,10 @@ class TmsOperation(Base):
         DateTime(timezone=True), nullable=True
     )
     reconciled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Durable backoff timestamp for Phase 2 retry/reconciliation discovery
+    next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     reconciliation_outcome: Mapped[str | None] = mapped_column(
