@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from app.features.conversations.models import (
     ConversationNote,
 )
 from app.features.ndr.models import NdrCase, Shipment
+from app.features.recovery.models import CustomerOptOut
 
 
 def _translate_integrity_error(exc: IntegrityError) -> ConversationError:
@@ -82,16 +83,16 @@ async def get_tenant_shipment_for_conversation(
     *,
     tms_key_hash: str,
     conversation: Conversation,
+    for_update: bool = False,
 ) -> tuple[Shipment | None, NdrCase | None]:
     """Load PII-minimized Shipment and optional NdrCase scoped to the tenant."""
-    shipment = (
-        await session.execute(
-            select(Shipment).where(
-                Shipment.id == conversation.shipment_id,
-                Shipment.tms_key_hash == tms_key_hash,
-            )
-        )
-    ).scalar_one_or_none()
+    ship_stmt = select(Shipment).where(
+        Shipment.id == conversation.shipment_id,
+        Shipment.tms_key_hash == tms_key_hash,
+    )
+    if for_update:
+        ship_stmt = ship_stmt.with_for_update()
+    shipment = (await session.execute(ship_stmt)).scalar_one_or_none()
 
     ndr_case: NdrCase | None = None
     if conversation.ndr_case_id is not None:
@@ -104,6 +105,359 @@ async def get_tenant_shipment_for_conversation(
             )
         ).scalar_one_or_none()
     return shipment, ndr_case
+
+
+async def upsert_customer_opt_out_suppression(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    customer_phone_hash: str,
+    awb: str,
+    tms_operation_id: UUID,
+    opted_out_at: datetime,
+) -> bool:
+    """Persist tenant/phone suppression referencing an existing TmsOperation.
+
+    Reuses the existing `customer_opt_outs` table and `uq_opt_outs_tenant_phone`
+    constraint. Returns True if newly inserted, False if already suppressed.
+    """
+    try:
+        stmt = (
+            pg_insert(CustomerOptOut)
+            .values(
+                tms_key_hash=tms_key_hash,
+                customer_phone_hash=customer_phone_hash,
+                awb=awb,
+                tms_operation_id=tms_operation_id,
+                opted_out_at=opted_out_at,
+            )
+            .on_conflict_do_nothing(constraint="uq_opt_outs_tenant_phone")
+            .returning(CustomerOptOut.id)
+        )
+        return (await session.execute(stmt)).scalar_one_or_none() is not None
+    except IntegrityError as exc:
+        raise _translate_integrity_error(exc) from exc
+
+
+async def apply_opt_out_closure_to_conversation(
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    now: datetime,
+    active_tms_operation_id: UUID | None = None,
+    last_message_at: datetime | None = None,
+    last_message_preview: str | None = None,
+    unread_operator_count: int | None = None,
+) -> Conversation:
+    """Close a conversation for STOP/suppression while preserving human takeover fields.
+
+    Clears sensitive pending drafts, pending action slots, reminders, customer
+    token hash (and expires token immediately), and processing lease fields
+    without implementing Phase 3 lease acquisition/fencing.
+    """
+    try:
+        already_closed = conversation.workflow_stage == "closed_opt_out"
+        conversation.workflow_stage = "closed_opt_out"
+        conversation.status = "resolved"
+        if conversation.resolved_at is None:
+            conversation.resolved_at = now
+        conversation.customer_token_hash = None
+        conversation.customer_token_expires_at = now
+        conversation.pending_address_draft_ciphertext = None
+        conversation.pending_action_type = None
+        conversation.pending_action_fingerprint = None
+        conversation.pending_action_payload = None
+        conversation.pending_action_expires_at = None
+        if not already_closed:
+            conversation.pending_action_version = conversation.pending_action_version + 1
+            conversation.state_version = conversation.state_version + 1
+        conversation.reminder_due_at = None
+        conversation.next_reminder_at = None
+        conversation.processing_lease_id = None
+        conversation.processing_lease_expires_at = None
+        # Always advance monotonic fencing generation so any in-flight worker is invalidated
+        conversation.lease_generation = conversation.lease_generation + 1
+        if active_tms_operation_id is not None:
+            conversation.active_tms_operation_id = active_tms_operation_id
+        if last_message_at is not None:
+            conversation.last_message_at = last_message_at
+        if last_message_preview is not None:
+            conversation.last_message_preview = last_message_preview
+        if unread_operator_count is not None:
+            conversation.unread_operator_count = unread_operator_count
+        conversation.updated_at = now
+        await session.flush()
+        await session.refresh(conversation)
+        return conversation
+    except IntegrityError as exc:
+        raise _translate_integrity_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Stage 5.2B Phase 3: Lease Management, Fencing & Authoritative Takeover
+# ----------------------------------------------------------------------
+
+_TERMINAL_WORKFLOW_STAGES: tuple[str, ...] = (
+    "completed_recovery",
+    "closed_opt_out",
+    "closed_polite",
+)
+_PROTECTED_FENCED_FIELDS: frozenset[str] = frozenset(
+    {
+        "id",
+        "tms_key_hash",
+        "human_takeover",
+        "assigned_operator",
+        "taken_over_at",
+        "lease_generation",
+        "processing_lease_id",
+        "processing_lease_expires_at",
+    }
+)
+
+
+async def acquire_conversation_lease(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+    lease_id: UUID,
+    expires_at: datetime,
+    now: datetime,
+) -> Conversation | None:
+    """Atomically acquire or reacquire an expired lease and bump lease_generation.
+
+    Returns the updated Conversation if acquired, or None if another unexpired
+    worker owns the lease, the conversation is resolved/terminal, or human takeover
+    is active.
+    """
+    stmt = (
+        update(Conversation)
+        .where(
+            Conversation.tms_key_hash == tms_key_hash,
+            Conversation.id == conversation_id,
+            Conversation.status != "resolved",
+            Conversation.human_takeover.is_(False),
+            Conversation.workflow_stage.notin_(_TERMINAL_WORKFLOW_STAGES),
+            or_(
+                Conversation.processing_lease_id.is_(None),
+                Conversation.processing_lease_expires_at.is_(None),
+                Conversation.processing_lease_expires_at <= now,
+            ),
+        )
+        .values(
+            processing_lease_id=lease_id,
+            lease_generation=Conversation.lease_generation + 1,
+            processing_lease_expires_at=expires_at,
+            updated_at=now,
+        )
+        .returning(Conversation)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def renew_conversation_lease(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+    lease_id: UUID,
+    lease_generation: int,
+    expires_at: datetime,
+    now: datetime,
+) -> Conversation | None:
+    """Renew an active unexpired lease only if (lease_id, lease_generation) still matches.
+
+    Returns None when the lease expired, was revoked by takeover/STOP, or was
+    superseded by a newer worker generation.
+    """
+    stmt = (
+        update(Conversation)
+        .where(
+            Conversation.tms_key_hash == tms_key_hash,
+            Conversation.id == conversation_id,
+            Conversation.processing_lease_id == lease_id,
+            Conversation.lease_generation == lease_generation,
+            Conversation.processing_lease_expires_at > now,
+            Conversation.status != "resolved",
+            Conversation.human_takeover.is_(False),
+            Conversation.workflow_stage.notin_(_TERMINAL_WORKFLOW_STAGES),
+        )
+        .values(
+            processing_lease_expires_at=expires_at,
+            updated_at=now,
+        )
+        .returning(Conversation)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def release_conversation_lease(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+    lease_id: UUID,
+    lease_generation: int,
+    now: datetime,
+) -> bool:
+    """Safely release a lease only if (lease_id, lease_generation) still matches.
+
+    Never clears a newer worker's lease and never decrements lease_generation or
+    alters human_takeover metadata.
+    """
+    stmt = (
+        update(Conversation)
+        .where(
+            Conversation.tms_key_hash == tms_key_hash,
+            Conversation.id == conversation_id,
+            Conversation.processing_lease_id == lease_id,
+            Conversation.lease_generation == lease_generation,
+        )
+        .values(
+            processing_lease_id=None,
+            processing_lease_expires_at=None,
+            updated_at=now,
+        )
+        .returning(Conversation.id)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def fenced_update_conversation(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+    lease_id: UUID,
+    lease_generation: int,
+    updates: dict[str, object],
+    now: datetime,
+    expected_state_version: int | None = None,
+    require_unexpired: bool = True,
+    increment_state_version: bool = True,
+    allow_terminal_stage: bool = True,
+) -> Conversation | None:
+    """Commit conversation state changes ONLY while fencing token matches.
+
+    Explicitly forbids modifying human_takeover, assigned_operator, taken_over_at,
+    or tenant/lease identity fields through automated worker paths.
+    """
+    forbidden = _PROTECTED_FENCED_FIELDS.intersection(updates.keys())
+    if forbidden:
+        raise ConversationValidationError(
+            f"Automated fenced update cannot modify protected fields: {sorted(forbidden)}"
+        )
+
+    conditions = [
+        Conversation.tms_key_hash == tms_key_hash,
+        Conversation.id == conversation_id,
+        Conversation.processing_lease_id == lease_id,
+        Conversation.lease_generation == lease_generation,
+        Conversation.human_takeover.is_(False),
+        Conversation.status != "resolved",
+        Conversation.workflow_stage != "closed_opt_out",
+    ]
+    if require_unexpired:
+        conditions.append(Conversation.processing_lease_expires_at > now)
+    if expected_state_version is not None:
+        conditions.append(Conversation.state_version == expected_state_version)
+    if not allow_terminal_stage:
+        conditions.append(Conversation.workflow_stage.notin_(_TERMINAL_WORKFLOW_STAGES))
+
+    values: dict[str, object] = {**updates, "updated_at": now}
+    if increment_state_version:
+        values["state_version"] = Conversation.state_version + 1
+
+    stmt = (
+        update(Conversation)
+        .where(and_(*conditions))
+        .values(**values)
+        .returning(Conversation)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def apply_takeover_to_conversation(
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    assigned_operator: str | None,
+    now: datetime,
+) -> Conversation:
+    """Apply authoritative human takeover, invalidating active leases, tokens, and drafts.
+
+    Preserves workflow_stage when a TMS mutation is already 'executing' or
+    'awaiting_reconciliation' so in-flight operations are never falsely treated
+    as cancelled.
+    """
+    try:
+        conversation.human_takeover = True
+        conversation.assigned_operator = assigned_operator
+        conversation.taken_over_at = now
+        # Immediately fence out any active worker holding a processing lease
+        conversation.processing_lease_id = None
+        conversation.processing_lease_expires_at = None
+        conversation.lease_generation = conversation.lease_generation + 1
+        # Invalidate pending confirmations, drafts, customer tokens, and reminders
+        conversation.customer_token_hash = None
+        conversation.customer_token_expires_at = now
+        conversation.pending_address_draft_ciphertext = None
+        conversation.pending_action_type = None
+        conversation.pending_action_fingerprint = None
+        conversation.pending_action_payload = None
+        conversation.pending_action_expires_at = None
+        conversation.pending_action_version = conversation.pending_action_version + 1
+        conversation.reminder_due_at = None
+        conversation.next_reminder_at = None
+        conversation.state_version = conversation.state_version + 1
+        if conversation.workflow_stage not in (
+            "executing",
+            "awaiting_reconciliation",
+            "completed_recovery",
+            "closed_opt_out",
+            "closed_polite",
+        ):
+            conversation.workflow_stage = "escalated"
+        conversation.updated_at = now
+        await session.flush()
+        await session.refresh(conversation)
+        return conversation
+    except IntegrityError as exc:
+        raise _translate_integrity_error(exc) from exc
+
+
+async def apply_resolution_cleanup_to_conversation(
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    now: datetime,
+) -> Conversation:
+    """Finalize conversation resolution while clearing active leases, drafts, and tokens."""
+    try:
+        conversation.status = "resolved"
+        if conversation.resolved_at is None:
+            conversation.resolved_at = now
+        conversation.processing_lease_id = None
+        conversation.processing_lease_expires_at = None
+        conversation.lease_generation = conversation.lease_generation + 1
+        conversation.customer_token_hash = None
+        conversation.customer_token_expires_at = now
+        conversation.pending_address_draft_ciphertext = None
+        conversation.pending_action_type = None
+        conversation.pending_action_fingerprint = None
+        conversation.pending_action_payload = None
+        conversation.pending_action_expires_at = None
+        conversation.pending_action_version = conversation.pending_action_version + 1
+        conversation.reminder_due_at = None
+        conversation.next_reminder_at = None
+        conversation.state_version = conversation.state_version + 1
+        conversation.updated_at = now
+        await session.flush()
+        await session.refresh(conversation)
+        return conversation
+    except IntegrityError as exc:
+        raise _translate_integrity_error(exc) from exc
 
 
 async def create_or_get_conversation(
@@ -156,13 +510,18 @@ async def get_conversation_by_id(
     conversation_id: UUID,
     for_update: bool = False,
 ) -> Conversation | None:
-    """Retrieve a Conversation strictly scoped to tms_key_hash."""
+    """Retrieve a Conversation strictly scoped to tms_key_hash.
+
+    When `for_update=True`, `populate_existing=True` ensures the returned ORM
+    instance reflects fresh committed PostgreSQL state even under
+    `expire_on_commit=False`.
+    """
     stmt = select(Conversation).where(
         Conversation.id == conversation_id,
         Conversation.tms_key_hash == tms_key_hash,
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -422,6 +781,24 @@ async def list_messages_chronological(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def count_messages_for_conversation(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+) -> int:
+    """Count customer-visible messages for a tenant-scoped conversation."""
+    stmt = (
+        select(func.count())
+        .select_from(ConversationMessage)
+        .where(
+            ConversationMessage.tms_key_hash == tms_key_hash,
+            ConversationMessage.conversation_id == conversation_id,
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
 async def insert_note(
     session: AsyncSession,
     *,
@@ -471,3 +848,21 @@ async def list_notes_chronological(
     if limit is not None:
         stmt = stmt.limit(limit)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def count_notes_for_conversation(
+    session: AsyncSession,
+    *,
+    tms_key_hash: str,
+    conversation_id: UUID,
+) -> int:
+    """Count internal operator notes for a tenant-scoped conversation."""
+    stmt = (
+        select(func.count())
+        .select_from(ConversationNote)
+        .where(
+            ConversationNote.tms_key_hash == tms_key_hash,
+            ConversationNote.conversation_id == conversation_id,
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
