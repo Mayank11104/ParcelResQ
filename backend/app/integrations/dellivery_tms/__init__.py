@@ -1,5 +1,10 @@
 """Dellivery TMS sandbox integration exports."""
 
+from app.integrations.dellivery_tms.classification import (
+    VERIFIED_PRE_MUTATION_ERROR_CODES,
+    classify_tms_write_error,
+    is_confirmed_write_failure,
+)
 from app.integrations.dellivery_tms.client import DelliveryTMSClient
 from app.integrations.dellivery_tms.exceptions import (
     DelliveryTMSError,
@@ -59,9 +64,12 @@ __all__ = [
     "TMSValidationError",
     "TenantCreateRequest",
     "TenantCreateResponse",
+    "VERIFIED_PRE_MUTATION_ERROR_CODES",
     "WebhookRegisterRequest",
     "WebhookRegisterResponse",
     "WriteIntent",
+    "classify_tms_write_error",
     "generate_idempotency_key",
+    "is_confirmed_write_failure",
     "reconcile_shipment_operation",
 ]

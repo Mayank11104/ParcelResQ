@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.integrations.dellivery_tms.classification import classify_tms_write_error
 from app.integrations.dellivery_tms.exceptions import (
     DelliveryTMSError,
     TMSAuthenticationError,
@@ -43,7 +44,12 @@ from app.integrations.dellivery_tms.schemas import (
     WebhookRegisterResponse,
 )
 from app.shared.enums import OperationOutcomeState, RequestPriority
-from app.shared.security import mask_api_key, redact_sensitive_text
+from app.shared.security import (
+    InvalidPaymentLinkError,
+    mask_api_key,
+    redact_sensitive_text,
+    validate_payment_link,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -531,6 +537,19 @@ class DelliveryTMSClient:
                 tracker=tracker,
             )
             parsed = ShipmentMutationResponse.model_validate(resp.json())
+            if parsed.payment_link is not None:
+                try:
+                    validate_payment_link(parsed.payment_link)
+                except InvalidPaymentLinkError:
+                    return TMSOperationResult[ShipmentMutationResponse](
+                        outcome_state=OperationOutcomeState.UNKNOWN_PENDING_RECONCILIATION,
+                        idempotency_key=key,
+                        data=None,
+                        attempts=tracker.attempts,
+                        last_http_status=resp.status_code,
+                        error_code="INVALID_PAYMENT_LINK",
+                        error_message="TMS returned an invalid or unsafe payment link; external outcome requires reconciliation",
+                    )
             return TMSOperationResult[ShipmentMutationResponse](
                 outcome_state=OperationOutcomeState.CONFIRMED_SUCCESS,
                 idempotency_key=key,
@@ -538,16 +557,21 @@ class DelliveryTMSClient:
                 attempts=tracker.attempts,
                 last_http_status=resp.status_code,
             )
-        except (TMSValidationError, TMSAuthenticationError, TMSNotFoundError) as exc:
-            return TMSOperationResult[ShipmentMutationResponse](
-                outcome_state=OperationOutcomeState.CONFIRMED_FAILURE,
-                idempotency_key=key,
-                attempts=tracker.attempts,
-                last_http_status=exc.status_code,
-                error_code=exc.error_code,
-                error_message=exc.message,
+        except DelliveryTMSError as exc:
+            classification = classify_tms_write_error(
+                intent.operation_type, exc.status_code, exc.error_code
             )
-        except (TMSTransientError, TMSRateLimitError) as exc:
+            if classification == OperationOutcomeState.CONFIRMED_FAILURE:
+                return TMSOperationResult[ShipmentMutationResponse](
+                    outcome_state=OperationOutcomeState.CONFIRMED_FAILURE,
+                    idempotency_key=key,
+                    attempts=tracker.attempts,
+                    last_http_status=exc.status_code,
+                    error_code=exc.error_code,
+                    error_message=exc.message,
+                )
+            # Ambiguous 4xx/409, undocumented error codes, 404, 429, 5xx, timeouts,
+            # and lost responses must check GET /v1/shipments/{awb} before settling.
             reconciled = await self.reconcile_write(
                 intent,
                 idempotency_key=key,
@@ -560,7 +584,7 @@ class DelliveryTMSClient:
                 data=reconciled.data,
                 reconciled_from_shipment=reconciled.reconciled_from_shipment,
                 attempts=tracker.attempts,
-                last_http_status=reconciled.last_http_status or exc.status_code,
+                last_http_status=exc.status_code or reconciled.last_http_status,
                 error_code=exc.error_code,
                 error_message=exc.message,
             )
