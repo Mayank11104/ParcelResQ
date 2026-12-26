@@ -387,6 +387,94 @@ export function NdrDetailContent({ detail }: NdrDetailContentProps) {
           </p>
         </div>
       </section>
+
+      {/* Section 4: Recovery Eligibility & Linked History */}
+      <section
+        aria-labelledby="ndr-recovery-heading"
+        className="flex flex-col gap-8 rounded-lg border border-border-subtle bg-bg-card p-11 sm:p-13"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-subtle pb-7">
+          <div>
+            <h3
+              id="ndr-recovery-heading"
+              className="text-xl font-semibold text-text-primary"
+            >
+              Recovery Eligibility &amp; Activity
+            </h3>
+            <p className="mt-1 text-sm text-text-secondary">
+              Imported issues are never contacted automatically until explicitly activated.
+            </p>
+          </div>
+          {detail.conversation_id ? (
+            <span className="font-mono text-xs text-text-secondary">
+              Conversation: {detail.conversation_id}
+            </span>
+          ) : null}
+        </div>
+
+        <dl className="grid grid-cols-1 gap-6 sm:grid-cols-2 text-xs">
+          <div className="rounded-md border border-border-subtle bg-bg-page p-7">
+            <dt className="font-semibold uppercase tracking-wide text-text-tertiary">
+              Eligibility
+            </dt>
+            <dd className="mt-2 font-semibold capitalize text-text-primary">
+              {detail.eligibility_status ?? "Unavailable"}
+            </dd>
+            {detail.eligibility_reason ? (
+              <p className="mt-1 text-text-secondary">{detail.eligibility_reason}</p>
+            ) : null}
+          </div>
+          <div className="rounded-md border border-border-subtle bg-bg-page p-7">
+            <dt className="font-semibold uppercase tracking-wide text-text-tertiary">
+              Latest Recovery Status
+            </dt>
+            <dd className="mt-2 font-semibold capitalize text-text-primary">
+              {(detail.recovery_status ?? "not_started").replaceAll("_", " ")}
+            </dd>
+          </div>
+        </dl>
+
+        {detail.recent_operations && detail.recent_operations.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-border-subtle text-text-secondary">
+                  <th className="py-3 pr-4 font-semibold">Action</th>
+                  <th className="py-3 pr-4 font-semibold">Status</th>
+                  <th className="py-3 pr-4 font-semibold">Attempts</th>
+                  <th className="py-3 pr-4 font-semibold">Last Check</th>
+                  <th className="py-3 font-semibold">Updated</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.recent_operations.map((op) => (
+                  <tr key={op.id} className="border-b border-border-subtle/70">
+                    <td className="py-4 pr-4 capitalize text-text-primary">
+                      {op.operation_type.replaceAll("_", " ")}
+                    </td>
+                    <td className="py-4 pr-4 text-text-secondary">
+                      {op.status.replaceAll("_", " ")}
+                    </td>
+                    <td className="py-4 pr-4 tabular-nums text-text-secondary">
+                      {op.attempt_count}
+                    </td>
+                    <td className="py-4 pr-4 text-text-secondary">
+                      {op.reconciliation_outcome ?? op.last_error_code ?? "—"}
+                    </td>
+                    <td className="py-4 text-text-secondary tabular-nums">
+                      {formatIstDateTime(op.updated_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-xs text-text-secondary">
+            No recovery actions have been recorded for this shipment yet.
+          </p>
+        )}
+      </section>
     </>
   );
 }

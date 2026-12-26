@@ -1,3 +1,13 @@
+export interface NdrRecentOperationSummary {
+  id: string;
+  operation_type: string;
+  status: string;
+  attempt_count: number;
+  last_error_code?: string | null;
+  reconciliation_outcome?: string | null;
+  updated_at: string;
+}
+
 export interface NdrCaseSummary {
   id: string;
   ndr_id: string;
@@ -15,6 +25,14 @@ export interface NdrCaseSummary {
   address_city: string;
   address_pincode: string;
   ingestion_source: string;
+  opted_out?: boolean;
+  customer_display_name?: string | null;
+  customer_phone_masked?: string | null;
+  items_summary?: ShipmentItemSummary[];
+  eligibility_status?: string | null;
+  eligibility_reason?: string | null;
+  recovery_status?: string | null;
+  conversation_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -50,6 +68,7 @@ export interface ShipmentSummarySafe {
 
 export interface NdrCaseDetail extends NdrCaseSummary {
   shipment: ShipmentSummarySafe;
+  recent_operations?: NdrRecentOperationSummary[];
 }
 
 export interface NdrListResponse {
@@ -250,6 +269,31 @@ export function sanitizeNdrDetailForBrowser(raw: unknown): NdrCaseDetail | null 
     address_city: record.address_city,
     address_pincode: record.address_pincode,
     ingestion_source: record.ingestion_source,
+    ...(typeof record.eligibility_status === "string"
+      ? { eligibility_status: record.eligibility_status }
+      : {}),
+    ...(typeof record.eligibility_reason === "string"
+      ? { eligibility_reason: record.eligibility_reason }
+      : {}),
+    ...(typeof record.recovery_status === "string"
+      ? { recovery_status: record.recovery_status }
+      : {}),
+    ...(typeof record.conversation_id === "string"
+      ? { conversation_id: record.conversation_id }
+      : {}),
+    ...(Array.isArray(record.recent_operations)
+      ? {
+          recent_operations: (record.recent_operations as unknown[]).filter(
+            (op): op is NdrRecentOperationSummary =>
+              isObjectRecord(op) &&
+              typeof op.id === "string" &&
+              typeof op.operation_type === "string" &&
+              typeof op.status === "string" &&
+              typeof op.attempt_count === "number" &&
+              typeof op.updated_at === "string",
+          ),
+        }
+      : {}),
     created_at: record.created_at,
     updated_at: record.updated_at,
     shipment: safeShipment,

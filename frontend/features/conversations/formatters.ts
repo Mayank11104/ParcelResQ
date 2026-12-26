@@ -33,47 +33,50 @@ export function getConversationStatusMeta(status: ConversationStatus): {
   switch (status) {
     case "awaiting_customer":
       return { label: "Awaiting Customer", tone: "butter" };
-    case "needs_attention":
+    case "awaiting_operator":
       return { label: "Needs Attention", tone: "coral" };
     case "active":
       return { label: "Active", tone: "lilac" };
     case "resolved":
       return { label: "Resolved", tone: "mint" };
-    case "human_takeover":
-      return { label: "Human Takeover", tone: "neutral" };
     default:
       return { label: "Active", tone: "neutral" };
   }
 }
 
-export function getRecoveryStatusLabel(status: string): string {
-  const normalized = status.trim().toLowerCase();
-  if (!normalized || normalized === "none" || normalized === "open") {
-    return "No Recovery Action Yet";
+export function getTakeoverStatusMeta(
+  humanTakeover: boolean,
+  assignedOperator: string | null = null,
+): {
+  label: string;
+  detailLabel: string;
+  tone: StatusTone;
+} {
+  if (humanTakeover) {
+    const cleanOperator = assignedOperator?.trim() || null;
+    return {
+      label: "Human Takeover",
+      detailLabel: cleanOperator
+        ? `Assigned to ${cleanOperator}`
+        : "Automated Replies Paused",
+      tone: "coral",
+    };
   }
-  switch (normalized) {
-    case "reattempt_scheduled":
-      return "Reattempt Scheduled";
-    case "prepaid_pending":
-      return "Prepaid Payment Pending";
-    case "address_updated":
-      return "Address Updated";
-    case "closed":
-    case "recovered":
-      return "Closed";
-    case "rto_confirmed":
-      return "Return to Origin Confirmed";
-    case "opted_out":
-      return "Customer Opted Out";
-    case "succeeded":
-      return "Action Confirmed";
-    case "failed":
-      return "Action Failed";
-    case "unknown_pending_reconciliation":
-      return "Awaiting Confirmation";
-    default:
-      return formatReasonLabel(status);
+
+  return {
+    label: "Automated Assistant",
+    detailLabel: "Automated Assistant Active",
+    tone: "neutral",
+  };
+}
+
+export function formatConversationLanguage(
+  language: string | null | undefined,
+): string {
+  if (!language || !language.trim()) {
+    return "Not specified";
   }
+  return formatLanguageLabel(language.trim());
 }
 
 export function getMessageRoleLabel(role: MessageSenderRole): string {
@@ -92,8 +95,8 @@ export function getMessageRoleLabel(role: MessageSenderRole): string {
 }
 
 /**
- * Only return verified, non-fabricated delivery states for outbound messages.
- * Never returns "Read" or synthetic read receipts.
+ * Only returns honest, verified delivery state labels.
+ * Never claims a persisted `sending` message is `Sent` or fabricates read receipts.
  */
 export function getMessageDeliveryStateLabel(
   state: MessageDeliveryState,
@@ -110,4 +113,58 @@ export function getMessageDeliveryStateLabel(
     default:
       return null;
   }
+}
+
+export function formatLastMessageTimestamp(
+  isoTimestamp: string | null | undefined,
+): string {
+  if (!isoTimestamp || !isoTimestamp.trim()) {
+    return "No messages yet";
+  }
+  return formatIstDateTime(isoTimestamp);
+}
+
+export function formatMaskedPhone(
+  maskedPhone: string | null | undefined,
+): string {
+  const trimmed = maskedPhone?.trim() ?? "";
+  return trimmed || "Not available";
+}
+
+export function formatAttemptNumber(
+  attemptNo: number | null | undefined,
+): string {
+  if (typeof attemptNo === "number" && Number.isInteger(attemptNo) && attemptNo > 0) {
+    return `Attempt #${attemptNo}`;
+  }
+  return "Attempt not recorded";
+}
+
+export function formatNullableReasonLabel(
+  reasonCode: string | null | undefined,
+): string {
+  const trimmed = reasonCode?.trim() ?? "";
+  return trimmed ? formatReasonLabel(trimmed) : "Reason not available";
+}
+
+export function formatShipmentLocation(
+  city: string | null | undefined,
+  pincode: string | null | undefined,
+): string {
+  const cleanCity = city?.trim() ?? "";
+  const cleanPincode = pincode?.trim() ?? "";
+  if (cleanCity && cleanPincode) {
+    return `${cleanCity}, ${cleanPincode}`;
+  }
+  return cleanCity || cleanPincode || "Location unavailable";
+}
+
+export function getOptOutStatusMeta(optedOut: boolean): {
+  label: string;
+  tone: StatusTone;
+} {
+  if (optedOut) {
+    return { label: "Opted Out of Outreach", tone: "coral" };
+  }
+  return { label: "Reachable for Updates", tone: "mint" };
 }
