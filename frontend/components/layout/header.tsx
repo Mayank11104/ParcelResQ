@@ -1,19 +1,49 @@
 "use client";
 
-import { usePathname } from "next/navigation";
-import { Bell, ChevronRight, Menu, User } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
+import { Bell, ChevronRight, LogOut, Menu, User } from "lucide-react";
 import { findActiveNavItem } from "@/components/layout/navigation";
+import type { OperatorProfile } from "@/features/auth/types";
 
 interface HeaderProps {
   onOpenMobileMenu: () => void;
   mobileOpen: boolean;
+  operator?: OperatorProfile | null;
 }
 
-export function Header({ onOpenMobileMenu, mobileOpen }: HeaderProps) {
+export function Header({
+  onOpenMobileMenu,
+  mobileOpen,
+  operator,
+}: HeaderProps) {
   const pathname = usePathname();
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+
   const activeItem = findActiveNavItem(pathname);
   const pageTitle = activeItem?.label ?? "Operations Console";
   const groupTitle = activeItem?.group ?? "Workspace";
+
+  async function handleSignOut() {
+    if (signingOut) {
+      return;
+    }
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+    } catch {
+      // Logout navigates back to sign-in even if network fails
+    } finally {
+      router.replace("/login");
+      router.refresh();
+      setSigningOut(false);
+    }
+  }
 
   return (
     <header className="sticky top-0 z-30 flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-bg-card px-6 sm:gap-6 sm:px-14">
@@ -45,32 +75,44 @@ export function Header({ onOpenMobileMenu, mobileOpen }: HeaderProps) {
         </nav>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 sm:gap-6">
+      <div className="flex shrink-0 items-center gap-3 sm:gap-6">
         <button
           type="button"
           aria-label="Notifications"
           title="Notifications"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border-subtle bg-bg-page text-text-accent transition-colors duration-instant hover:border-border-default hover:bg-bg-strong hover:text-text-primary"
+          className="hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border-subtle bg-bg-page text-text-accent transition-colors duration-instant hover:border-border-default hover:bg-bg-strong hover:text-text-primary sm:flex"
         >
           <Bell className="h-[18px] w-[18px]" aria-hidden="true" />
         </button>
 
-        <button
-          type="button"
-          aria-label="Operator account"
-          title="Operator account"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-6 rounded-md border border-border-subtle bg-bg-page px-6 text-text-primary transition-colors duration-instant hover:border-border-default hover:bg-bg-strong sm:px-9"
+        <div
+          aria-label="Operator profile"
+          className="hidden min-h-[44px] items-center gap-5 rounded-md border border-border-subtle bg-bg-page px-8 text-text-primary sm:flex"
         >
           <span className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-pill bg-bg-chip text-text-accent">
             <User className="h-[15px] w-[15px]" aria-hidden="true" />
           </span>
-          <span className="hidden text-left sm:flex sm:flex-col">
+          <span className="flex flex-col text-left">
             <span className="text-sm font-semibold leading-tight text-text-primary">
-              Ops Team
+              {operator?.display_name ?? "Ops Team"}
             </span>
             <span className="text-xs leading-tight text-text-secondary">
-              Dellivery Desk
+              {operator ? `@${operator.username}` : "Delivery Desk"}
             </span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSignOut}
+          disabled={signingOut}
+          aria-label={signingOut ? "Signing out" : "Sign out"}
+          title="Sign out"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-4 rounded-md border border-border-default bg-bg-page px-6 text-xs font-medium text-text-primary transition-colors duration-instant hover:bg-bg-strong disabled:cursor-not-allowed disabled:opacity-60 sm:px-9"
+        >
+          <LogOut className="h-[16px] w-[16px] shrink-0 text-text-secondary" aria-hidden="true" />
+          <span className="hidden sm:inline">
+            {signingOut ? "Signing out..." : "Sign out"}
           </span>
         </button>
       </div>

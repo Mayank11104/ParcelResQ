@@ -4,12 +4,14 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Header } from "@/components/layout/header";
 import { type DesktopSidebarMode, Sidebar } from "@/components/layout/sidebar";
+import type { OperatorProfile } from "@/features/auth/types";
 
 interface DashboardShellProps {
   children: React.ReactNode;
+  operator?: OperatorProfile | null;
 }
 
-export function DashboardShell({ children }: DashboardShellProps) {
+export function DashboardShell({ children, operator }: DashboardShellProps) {
   const pathname = usePathname();
   const [desktopMode, setDesktopMode] = useState<DesktopSidebarMode>("auto");
   const [openForPathname, setOpenForPathname] = useState<string | null>(null);
@@ -64,7 +66,11 @@ export function DashboardShell({ children }: DashboardShellProps) {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <Header onOpenMobileMenu={handleOpenMobile} mobileOpen={mobileOpen} />
+        <Header
+          onOpenMobileMenu={handleOpenMobile}
+          mobileOpen={mobileOpen}
+          operator={operator}
+        />
 
         <main
           id="main-content"

@@ -1,7 +1,7 @@
 import { connection, type NextRequest } from "next/server";
-import { handleNdrListProxy } from "@/lib/backend-proxy";
+import { handleAuthenticatedNdrListRoute } from "@/lib/authenticated-routes";
 
 export async function GET(request: NextRequest) {
   await connection();
-  return handleNdrListProxy(request);
+  return handleAuthenticatedNdrListRoute(request);
 }

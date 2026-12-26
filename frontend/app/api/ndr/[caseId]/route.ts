@@ -1,11 +1,11 @@
 import { connection, type NextRequest } from "next/server";
-import { handleNdrDetailProxy } from "@/lib/backend-proxy";
+import { handleAuthenticatedNdrDetailRoute } from "@/lib/authenticated-routes";
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ caseId: string }> },
 ) {
   await connection();
   const { caseId } = await context.params;
-  return handleNdrDetailProxy(caseId);
+  return handleAuthenticatedNdrDetailRoute(caseId, request);
 }
